@@ -104,6 +104,15 @@ class AiWorkoutPlannerActivity : BaseActivity() {
         setDefaultDaysForSplit()
         setupListeners()
         updateDayChipsUi()
+
+        if (!plannerPrefs.getBoolean(weightGuideSeenKey(), false)) {
+            plannerPrefs.edit().putBoolean(weightGuideSeenKey(), true).apply()
+            binding.root.post {
+                if (!isFinishing && !isDestroyed) {
+                    showWeightGuideDialog()
+                }
+            }
+        }
     }
 
     override fun onResume() {
@@ -184,8 +193,28 @@ class AiWorkoutPlannerActivity : BaseActivity() {
         }
     }
 
+    private fun weightGuideSeenKey(): String =
+        "weight_guide_seen_${session.userId?.takeIf { it.isNotBlank() } ?: "guest"}"
+
+    private fun showWeightGuideDialog() {
+        plannerPrefs.edit().putBoolean(weightGuideSeenKey(), true).apply()
+        FitTrackDialogHelper.showGuideDialog(
+            context = this,
+            title = "Hướng dẫn chọn & tăng mức tạ",
+            intro = "Lịch AI đề xuất số hiệp và số lần tập — mức tạ bạn tự điều chỉnh theo sức mình theo 3 nguyên tắc sau:",
+            sections = listOf(
+                "Chọn mức tạ" to "Tập thử 1–2 buổi đầu để biết sức mình. Chọn mức tạ sao cho khi làm đủ số lần yêu cầu, cơ thấy mỏi nhưng vẫn còn sức làm thêm 2–3 lần nữa đúng tư thế.",
+                "Chỉnh tạ theo hiệp" to "Các hiệp đầu tập nặng nhất trong tầm kiểm soát. Các hiệp cuối nếu đã mỏi, giảm nhẹ 5–10% tạ để tập đủ số lần thay vì gồng sai kỹ thuật.",
+                "Khi nào tăng tạ" to "Khi hoàn thành hết các hiệp khá thoải mái (hiệp cuối vẫn dư sức làm thêm trên 3 lần), hãy tăng nhẹ 1–2.5 kg vào tuần sau."
+            ),
+            footnote = "* Với bài tập không tạ (Bodyweight như Push-up, Plank): tăng dần số lần lặp, thời gian giữ hoặc độ khó biến thể.",
+            buttonText = "Đã hiểu"
+        )
+    }
+
     private fun setupListeners() {
         binding.btnBack.setOnClickListener { finish() }
+        binding.btnWeightGuide.setOnClickListener { showWeightGuideDialog() }
 
         // Split strategy selection
         binding.optSplitPpl.setOnClickListener {

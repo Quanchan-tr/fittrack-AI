@@ -62,6 +62,109 @@ object FitTrackDialogHelper {
         dialog.show()
     }
 
+    fun showGuideDialog(
+        context: Context,
+        title: String,
+        intro: String,
+        sections: List<Pair<String, String>>,
+        footnote: String? = null,
+        buttonText: String = "Đã hiểu",
+        onDismiss: (() -> Unit)? = null
+    ) {
+        val root = createCardRoot(context)
+        root.addView(createTitleView(context, title))
+
+        val maxScrollHeight = (context.resources.displayMetrics.heightPixels * 0.56f).toInt()
+        val scrollView = ScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = WindowInsetsHelper.dpToPx(context, 8f) }
+            isVerticalScrollBarEnabled = false
+        }
+
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        body.addView(createMessageView(context, intro, topDp = 0f))
+
+        val cardPad = WindowInsetsHelper.dpToPx(context, 12f)
+        val cardTopMargin = WindowInsetsHelper.dpToPx(context, 10f)
+        sections.forEach { (sectionTitle, sectionBody) ->
+            val card = LinearLayout(context).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = cardTopMargin }
+                background = ContextCompat.getDrawable(context, R.drawable.bg_tag_chip)
+                orientation = LinearLayout.VERTICAL
+                setPadding(cardPad, cardPad, cardPad, cardPad)
+            }
+
+            val tvHeader = TextView(context).apply {
+                text = sectionTitle
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(ContextCompat.getColor(context, R.color.text_dark))
+            }
+
+            val tvDesc = TextView(context).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = WindowInsetsHelper.dpToPx(context, 4f) }
+                text = sectionBody
+                textSize = 12.5f
+                setLineSpacing(0f, 1.25f)
+                setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+            }
+
+            card.addView(tvHeader)
+            card.addView(tvDesc)
+            body.addView(card)
+        }
+
+        if (!footnote.isNullOrBlank()) {
+            val tvFootnote = TextView(context).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = WindowInsetsHelper.dpToPx(context, 10f) }
+                text = footnote
+                textSize = 11.5f
+                setTypeface(null, Typeface.ITALIC)
+                setLineSpacing(0f, 1.2f)
+                setTextColor(ContextCompat.getColor(context, R.color.text_muted))
+            }
+            body.addView(tvFootnote)
+        }
+
+        scrollView.addView(body)
+        scrollView.post {
+            if (scrollView.height > maxScrollHeight) {
+                scrollView.layoutParams = (scrollView.layoutParams as LinearLayout.LayoutParams).apply {
+                    height = maxScrollHeight
+                }
+            }
+        }
+        root.addView(scrollView)
+
+        val dialog = buildTransparentDialog(context, root)
+        if (onDismiss != null) {
+            dialog.setOnDismissListener { onDismiss() }
+        }
+
+        val btnRow = createButtonRow(context)
+        val btnOk = createPrimaryButton(context, buttonText).apply {
+            layoutParams = createWrapButtonParams()
+            setOnClickListener { dialog.dismiss() }
+        }
+        btnRow.addView(btnOk)
+        root.addView(btnRow)
+        dialog.show()
+    }
+
     fun showInputDialog(
         context: Context,
         title: String,

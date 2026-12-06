@@ -363,9 +363,9 @@ class AiPoseCoachActivity : BaseActivity() {
 
         binding.btnToggleMorePoseExercises.visibility = View.VISIBLE
         binding.btnToggleMorePoseExercises.text = if (isExerciseListExpanded) {
-            "Thu gọn danh sách"
+            "Thu gọn ▴"
         } else {
-            "Xem thêm bài tập ($hiddenCount bài nữa)"
+            "Xem thêm $hiddenCount bài tập ▾"
         }
     }
 

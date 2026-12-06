@@ -21,6 +21,7 @@ import {
   Video,
   X,
   Trash2,
+  HelpCircle,
 } from 'lucide-react';
 import { useFitness } from '@/contexts/FitnessContext';
 import { apiRequest, generateUUID } from '@/lib/api';
@@ -37,6 +38,21 @@ import { WeekDayVi } from '@/types/fittrack.types';
 import { Skeleton } from '@/components/ui/Skeleton';
 
 const DISMISSED_AI_JOB_STORAGE_KEY = 'fittrack_dismissed_ai_job_id';
+const WEIGHT_GUIDE_STORAGE_PREFIX = 'fittrack_ai_planner_weight_guide_seen_';
+const WEIGHT_GUIDE_SECTIONS = [
+  {
+    title: 'Chọn mức tạ',
+    body: 'Tập thử 1–2 buổi đầu để biết sức mình. Chọn mức tạ sao cho khi làm đủ số lần yêu cầu, cơ thấy mỏi nhưng vẫn còn sức làm thêm 2–3 lần nữa đúng tư thế.',
+  },
+  {
+    title: 'Chỉnh tạ theo hiệp',
+    body: 'Các hiệp đầu tập nặng nhất trong tầm kiểm soát. Các hiệp cuối nếu đã mỏi, giảm nhẹ 5–10% tạ để tập đủ số lần thay vì gồng sai kỹ thuật.',
+  },
+  {
+    title: 'Khi nào tăng tạ',
+    body: 'Khi hoàn thành hết các hiệp khá thoải mái (hiệp cuối vẫn dư sức làm thêm trên 3 lần), hãy tăng nhẹ 1–2.5 kg vào tuần sau.',
+  },
+];
 
 interface AiPlanJobResponse {
   job_id: string;
@@ -68,10 +84,31 @@ export const AiWorkoutPlannerWizard: React.FC = () => {
   const [appliedSuccess, setAppliedSuccess] = useState<boolean>(false);
   const [isApplying, setIsApplying] = useState<boolean>(false);
   const [showConfirmModal, setShowConfirmModal] = useState<boolean>(false);
+  const [showWeightGuide, setShowWeightGuide] = useState<boolean>(false);
   const [activeSessionTab, setActiveSessionTab] = useState<number>(0);
 
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const activeJobIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const key = `${WEIGHT_GUIDE_STORAGE_PREFIX}${profile.id || 'guest'}`;
+    if (!window.localStorage.getItem(key)) {
+      window.localStorage.setItem(key, '1');
+      setShowWeightGuide(true);
+    }
+  }, [profile.id]);
+
+  useEffect(() => {
+    if (!showWeightGuide) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowWeightGuide(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showWeightGuide]);
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current) {
@@ -293,7 +330,7 @@ export const AiWorkoutPlannerWizard: React.FC = () => {
     <div className="space-y-6">
       {/* ── Header ── */}
       <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 rounded-2xl p-5 sm:p-6 text-white shadow-md relative overflow-hidden border border-slate-700/80">
-        <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="relative z-10 flex items-start sm:items-center justify-between gap-3">
           <div>
             <div className="inline-flex items-center gap-1.5 bg-[#FF5722]/20 text-[#FF7043] border border-[#FF5722]/30 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider mb-1.5">
               <Sparkles className="w-3 h-3" />
@@ -303,6 +340,17 @@ export const AiWorkoutPlannerWizard: React.FC = () => {
               Kế Hoạch Tập Luyện 7 Ngày
             </h2>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowWeightGuide(true)}
+            title="Hướng dẫn chọn & tăng mức tạ"
+            aria-label="Hướng dẫn chọn và tăng mức tạ"
+            className="inline-flex items-center gap-1.5 shrink-0 h-9 px-2.5 sm:px-3 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold transition-colors cursor-pointer"
+          >
+            <HelpCircle className="w-4 h-4" />
+            <span className="hidden sm:inline">Hướng dẫn</span>
+          </button>
         </div>
       </div>
 
@@ -930,6 +978,66 @@ export const AiWorkoutPlannerWizard: React.FC = () => {
                 className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white px-5 py-2 rounded-xl text-xs font-bold transition-all shadow cursor-pointer"
               >
                 {isApplying ? 'Đang lưu...' : 'Đồng ý Áp dụng'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {showWeightGuide && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-150"
+          onClick={() => setShowWeightGuide(false)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#FF5722]/10 text-[#FF5722] flex items-center justify-center shrink-0">
+                  <HelpCircle className="w-5 h-5" />
+                </div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Hướng dẫn chọn &amp; tăng mức tạ
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowWeightGuide(false)}
+                aria-label="Đóng hướng dẫn"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Lịch AI đề xuất số hiệp và số lần tập — mức tạ bạn tự điều chỉnh theo sức mình theo 3 nguyên tắc sau:
+            </p>
+
+            <div className="space-y-2.5">
+              {WEIGHT_GUIDE_SECTIONS.map((item) => (
+                <div
+                  key={item.title}
+                  className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5 space-y-1"
+                >
+                  <h4 className="text-xs font-bold text-slate-900">{item.title}</h4>
+                  <p className="text-xs text-slate-600 leading-relaxed">{item.body}</p>
+                </div>
+              ))}
+            </div>
+
+            <p className="text-[11px] italic text-slate-500 leading-relaxed">
+              * Với bài tập không tạ (Bodyweight như Push-up, Plank): tăng dần số lần lặp, thời gian giữ hoặc độ khó biến thể.
+            </p>
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setShowWeightGuide(false)}
+                className="bg-[#FF5722] hover:bg-[#E64A19] text-white px-5 py-2 rounded-xl text-xs font-bold transition-colors shadow-xs cursor-pointer"
+              >
+                Đã hiểu
               </button>
             </div>
           </div>
