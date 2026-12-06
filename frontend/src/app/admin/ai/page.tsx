@@ -594,16 +594,20 @@ export default function AdminAiPage() {
                 Thời gian xử lý video p95 theo độ dài video
               </h3>
               <p className="text-[11px] text-[#6B7280]">
-                Đo từ lúc bắt đầu đến hoàn tất xử lý video tải lên
+                Trục ngang: độ dài video • Giá trị cột: thời gian server xử lý (p95)
               </p>
             </div>
-            <div className="grid grid-cols-4 gap-3 items-end h-28 pt-2">
+            <div className="grid grid-cols-4 gap-3 items-end h-32 pt-2">
               {(stats?.pose_processing_latency_by_duration ?? []).map((b) => {
                 const hPct = b.count > 0 ? Math.max(10, Math.round((b.p95_sec / maxProcSec) * 100)) : 4;
                 return (
-                  <div key={b.bucket} className="flex flex-col items-center gap-1 h-full justify-end">
-                    <span className="text-[11px] font-mono font-bold text-[#111111]">
-                      {b.count > 0 ? `${b.p95_sec}s` : '—'}
+                  <div
+                    key={b.bucket}
+                    title={`Độ dài video: ${b.bucket} • ${b.count} video • Thời gian xử lý p95: ${b.p95_sec}s`}
+                    className="flex flex-col items-center gap-1 h-full justify-end"
+                  >
+                    <span className="text-[11px] font-mono font-bold text-[#111111] whitespace-nowrap">
+                      {b.count > 0 ? `p95: ${b.p95_sec}s` : '—'}
                     </span>
                     <div className="w-full max-w-[44px] bg-slate-100 rounded-t-lg h-16 flex items-end overflow-hidden">
                       <div
@@ -611,9 +615,14 @@ export default function AdminAiPage() {
                         style={{ height: `${hPct}%` }}
                       />
                     </div>
-                    <span className="text-[11px] font-mono text-[#6B7280]">
-                      {b.bucket} ({b.count})
-                    </span>
+                    <div className="text-center leading-tight">
+                      <span className="block text-[11px] font-mono font-semibold text-[#334155]">
+                        Video {b.bucket}
+                      </span>
+                      <span className="block text-[10px] font-mono text-[#6B7280]">
+                        ({b.count} mẫu)
+                      </span>
+                    </div>
                   </div>
                 );
               })}

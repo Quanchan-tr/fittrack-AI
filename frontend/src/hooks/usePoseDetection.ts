@@ -153,6 +153,7 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
   const emaRef = useRef<EmaAngles>(createEmaAngles());
   const lastFrameTimeRef = useRef<number>(0);
   const lastVideoTimestampRef = useRef<number>(0);
+  const lastVideoWsTimeRef = useRef<number>(-1);
   const sessionStartTimeRef = useRef<number>(0);
   const fpsRef = useRef<number>(0);
   const wsRef = useRef<WebSocket | null>(null);
@@ -335,7 +336,9 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
       lastFrameTimeRef.current = timestamp;
 
       // MediaPipe VIDEO mode requires strictly monotonically increasing timestamps across landmarker calls
-      const safeTimestamp = Math.max(Math.round(timestamp), lastVideoTimestampRef.current + 1);
+      const videoTimeSec = isVideoFileRef.current ? (video.currentTime || 0) : 0;
+      const frameTimeMs = isVideoFileRef.current ? Math.round(videoTimeSec * 1000) : Math.round(timestamp);
+      const safeTimestamp = Math.max(frameTimeMs, lastVideoTimestampRef.current + 1);
       lastVideoTimestampRef.current = safeTimestamp;
 
       let result: PoseLandmarkerResult;
@@ -398,8 +401,9 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
       if (sessionStartTimeRef.current === 0) {
         sessionStartTimeRef.current = nowMs;
       }
+      const evalNowMs = isVideoFileRef.current ? safeTimestamp : nowMs;
       const timestampSec = isVideoFileRef.current
-        ? Number((video.currentTime || 0).toFixed(2))
+        ? Number(videoTimeSec.toFixed(2))
         : Number(((nowMs - sessionStartTimeRef.current) / 1000).toFixed(2));
 
       const onRep = (s: RepEngineState, status: RepStatus, isRepValid: boolean) => {
@@ -411,13 +415,13 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
       if (isLocalPoseExercise(exercise)) {
         switch (exercise) {
           case 'squat':
-            engineResult = processSquatFrame(lms, worldLms, cameraView, repStateRef.current, emaRef.current, nowMs, onRep);
+            engineResult = processSquatFrame(lms, worldLms, cameraView, repStateRef.current, emaRef.current, evalNowMs, onRep);
             break;
           case 'pushup':
-            engineResult = processPushupFrame(lms, worldLms, repStateRef.current, emaRef.current, nowMs, onRep);
+            engineResult = processPushupFrame(lms, worldLms, repStateRef.current, emaRef.current, evalNowMs, onRep);
             break;
           case 'plank':
-            engineResult = processPlankFrame(lms, repStateRef.current, emaRef.current, nowMs, onRep);
+            engineResult = processPlankFrame(lms, repStateRef.current, emaRef.current, evalNowMs, onRep);
             break;
           default:
             engineResult = { state: repStateRef.current, ema: emaRef.current };
@@ -425,8 +429,14 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
       } else {
         engineResult = { state: repStateRef.current, ema: emaRef.current };
         const ws = wsRef.current;
-        if (ws && ws.readyState === WebSocket.OPEN && nowMs - lastWsSendRef.current >= WS_LANDMARK_SEND_INTERVAL_MS) {
+        const shouldSendWs = isVideoFileRef.current
+          ? lastVideoWsTimeRef.current < 0 || videoTimeSec - lastVideoWsTimeRef.current >= WS_LANDMARK_SEND_INTERVAL_MS / 1000
+          : nowMs - lastWsSendRef.current >= WS_LANDMARK_SEND_INTERVAL_MS;
+        if (ws && ws.readyState === WebSocket.OPEN && shouldSendWs) {
           lastWsSendRef.current = nowMs;
+          if (isVideoFileRef.current) {
+            lastVideoWsTimeRef.current = videoTimeSec;
+          }
           const lmPayload: Record<string, Record<string, number>> = {};
           for (let i = 0; i < lms.length; i++) {
             const p = lms[i];
@@ -548,6 +558,8 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
     repStateRef.current = createRepState();
     emaRef.current = createEmaAngles();
     sessionStartTimeRef.current = performance.now();
+    lastVideoTimestampRef.current = 0;
+    lastVideoWsTimeRef.current = -1;
     lastWsSendRef.current = 0;
     setMetrics(createInitialMetrics());
 
@@ -565,6 +577,8 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
     repStateRef.current = createRepState();
     emaRef.current = createEmaAngles();
     sessionStartTimeRef.current = performance.now();
+    lastVideoTimestampRef.current = 0;
+    lastVideoWsTimeRef.current = -1;
     setMetrics(createInitialMetrics());
   }, []);
 

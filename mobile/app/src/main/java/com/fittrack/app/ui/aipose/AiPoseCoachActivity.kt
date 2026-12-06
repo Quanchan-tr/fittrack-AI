@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.fittrack.app.R
 import com.fittrack.app.data.api.ApiClient
+import com.fittrack.app.data.models.ExerciseDto
 import com.fittrack.app.data.models.PoseSessionDto
 import com.fittrack.app.data.session.SessionManager
 import com.fittrack.app.databinding.ActivityAiPoseCoachBinding
@@ -25,6 +26,7 @@ import com.fittrack.app.ui.BaseActivity
 import com.fittrack.app.ui.BottomNavTab
 import com.fittrack.app.ui.setupBottomNav
 import com.fittrack.app.util.WindowInsetsHelper
+import com.fittrack.app.util.loadUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,8 +62,10 @@ class AiPoseCoachActivity : BaseActivity() {
     private lateinit var binding: ActivityAiPoseCoachBinding
     private var selectedExerciseType = "squat"
     private var isExerciseListExpanded = false
+    private var isGuideExpanded = true
     private val exerciseOptionViews = mutableListOf<ExerciseOptionView>()
     private val poseExerciseIds = mutableMapOf<String, String>()
+    private val poseExerciseDetails = mutableMapOf<String, ExerciseDto>()
     private var videoUploadJob: Job? = null
     private var isUploadingVideo = false
 
@@ -119,7 +123,10 @@ class AiPoseCoachActivity : BaseActivity() {
             }
             if (res.isSuccessful) {
                 val items = res.body()?.data.orEmpty()
-                poseExerciseIds.putAll(PoseExerciseCatalog.mapExerciseIds(items))
+                val mapped = PoseExerciseCatalog.mapExercises(items)
+                poseExerciseDetails.putAll(mapped)
+                poseExerciseIds.putAll(mapped.mapValues { it.value.id })
+                renderSelectedExerciseGuide()
             }
         } catch (e: CancellationException) {
             throw e
@@ -251,6 +258,12 @@ class AiPoseCoachActivity : BaseActivity() {
 
         buildExercisePickerCards()
 
+        binding.layoutGuideHeader.setOnClickListener {
+            isGuideExpanded = !isGuideExpanded
+            binding.layoutGuideBody.visibility = if (isGuideExpanded) View.VISIBLE else View.GONE
+            binding.tvGuideToggle.text = if (isGuideExpanded) "Thu gọn ▴" else "Mở rộng ▾"
+        }
+
         binding.btnToggleMorePoseExercises.setOnClickListener {
             isExerciseListExpanded = !isExerciseListExpanded
             applyExerciseListVisibility()
@@ -342,6 +355,121 @@ class AiPoseCoachActivity : BaseActivity() {
             opt.checkIcon.visibility = if (isSelected) View.VISIBLE else View.INVISIBLE
         }
         applyExerciseListVisibility()
+        renderSelectedExerciseGuide()
+    }
+
+    private fun renderSelectedExerciseGuide() {
+        val option = PoseExerciseCatalog.findOption(selectedExerciseType)
+        val detail = poseExerciseDetails[selectedExerciseType]
+
+        binding.tvPoseGuideName.text = detail?.name?.takeIf { it.isNotBlank() } ?: option.label
+
+        val mediaUrl = detail?.gifUrl?.takeIf { it.isNotBlank() }
+            ?: detail?.thumbnailUrl?.takeIf { it.isNotBlank() }
+        if (mediaUrl != null) {
+            binding.ivPoseGuideMedia.visibility = View.VISIBLE
+            binding.ivPoseGuideMedia.loadUrl(mediaUrl, R.drawable.ic_dumbbell_solid)
+        } else {
+            binding.ivPoseGuideMedia.visibility = View.GONE
+        }
+
+        // Metadata badges: Nhóm cơ / Dụng cụ / Độ khó
+        binding.llPoseGuideBadges.removeAllViews()
+        val badges = buildList {
+            val muscle = detail?.targetMuscle?.takeIf { it.isNotBlank() }
+                ?: detail?.bodyPart?.takeIf { it.isNotBlank() }
+                ?: detail?.muscleGroup?.takeIf { it.isNotBlank() }
+            if (muscle != null) add("Nhóm cơ: $muscle")
+            detail?.equipment?.takeIf { it.isNotBlank() }?.let { add("Dụng cụ: $it") }
+            detail?.difficulty?.takeIf { it.isNotBlank() }?.let { add("Độ khó: $it") }
+        }
+        if (badges.isEmpty()) {
+            binding.hsvPoseGuideBadges.visibility = View.GONE
+        } else {
+            binding.hsvPoseGuideBadges.visibility = View.VISIBLE
+            val padH = WindowInsetsHelper.dpToPx(this, 10f)
+            val padV = WindowInsetsHelper.dpToPx(this, 4f)
+            val marginEnd = WindowInsetsHelper.dpToPx(this, 8f)
+            badges.forEachIndexed { idx, label ->
+                val chip = TextView(this).apply {
+                    text = label
+                    background = ContextCompat.getDrawable(this@AiPoseCoachActivity, R.drawable.bg_tag_chip)
+                    setTextColor(ContextCompat.getColor(this@AiPoseCoachActivity, R.color.text_dark))
+                    textSize = 11.5f
+                    setPadding(padH, padV, padH, padV)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        if (idx < badges.lastIndex) rightMargin = marginEnd
+                    }
+                }
+                binding.llPoseGuideBadges.addView(chip)
+            }
+        }
+
+        // Camera angle guide box
+        val density = resources.displayMetrics.density
+        binding.tvPoseGuideCameraHint.background = android.graphics.drawable.GradientDrawable().apply {
+            setColor(android.graphics.Color.parseColor("#FFFBEB"))
+            setStroke((1 * density).toInt().coerceAtLeast(1), android.graphics.Color.parseColor("#FDE68A"))
+            cornerRadius = 8f * density
+        }
+        binding.tvPoseGuideCameraHint.text = "Góc quay chuẩn: ${option.hint}"
+
+        // Step-by-step instructions (up to 5 steps)
+        binding.llPoseGuideSteps.removeAllViews()
+        val steps = detail?.instructions.orEmpty()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(5)
+        if (steps.isEmpty()) {
+            binding.tvPoseGuideStepsTitle.visibility = View.GONE
+            binding.llPoseGuideSteps.visibility = View.GONE
+        } else {
+            binding.tvPoseGuideStepsTitle.visibility = View.VISIBLE
+            binding.llPoseGuideSteps.visibility = View.VISIBLE
+            val badgeSize = WindowInsetsHelper.dpToPx(this, 20f)
+            val badgeMarginEnd = WindowInsetsHelper.dpToPx(this, 8f)
+            val rowTopMargin = WindowInsetsHelper.dpToPx(this, 6f)
+            steps.forEachIndexed { idx, stepText ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.TOP
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        if (idx > 0) topMargin = rowTopMargin
+                    }
+                }
+                val numBadge = TextView(this).apply {
+                    text = "${idx + 1}"
+                    gravity = Gravity.CENTER
+                    setTextColor(ContextCompat.getColor(this@AiPoseCoachActivity, R.color.white))
+                    textSize = 10.5f
+                    setTypeface(null, Typeface.BOLD)
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.OVAL
+                        setColor(ContextCompat.getColor(this@AiPoseCoachActivity, R.color.primary))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(badgeSize, badgeSize).apply {
+                        rightMargin = badgeMarginEnd
+                        topMargin = WindowInsetsHelper.dpToPx(this@AiPoseCoachActivity, 2f)
+                    }
+                }
+                val tvStep = TextView(this).apply {
+                    text = stepText
+                    textSize = 12.5f
+                    setTextColor(ContextCompat.getColor(this@AiPoseCoachActivity, R.color.text_secondary))
+                    setLineSpacing(0f, 1.2f)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                row.addView(numBadge)
+                row.addView(tvStep)
+                binding.llPoseGuideSteps.addView(row)
+            }
+        }
     }
 
     private fun applyExerciseListVisibility() {

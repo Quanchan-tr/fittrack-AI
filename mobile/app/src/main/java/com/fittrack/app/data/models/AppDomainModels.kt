@@ -13,6 +13,7 @@ data class ExerciseDto(
     @SerializedName("target_muscle") val targetMuscle: String? = null,
     @SerializedName("secondary_muscles") val secondaryMuscles: List<String>? = null,
     @SerializedName("equipment") val equipment: String? = null,
+    @SerializedName("difficulty") val difficulty: String? = null,
     @SerializedName("gif_url") val gifUrl: String? = null,
     @SerializedName("thumbnail_url") val thumbnailUrl: String? = null,
     @SerializedName("has_ai_check") val hasAiCheck: Boolean = false,

@@ -34,6 +34,116 @@ const ERROR_CODE_VI: Record<string, string> = {
   NO_SAFE_VERIFIED_EXERCISES: 'Không có bài tập đã xác minh phù hợp thiết bị & chấn thương',
 };
 
+type RuleStatus = 'pass' | 'partial' | 'fail';
+
+interface ResolvedRuleItem {
+  label: string;
+  status: RuleStatus;
+  note?: string;
+}
+
+const RULE_STATUS_BADGE: Record<
+  RuleStatus,
+  { text: string; bg: string; border: string; pill: string; Icon: typeof CheckCircle2 }
+> = {
+  pass: {
+    text: 'Đạt',
+    bg: 'bg-emerald-50/60',
+    border: 'border-emerald-200/90',
+    pill: 'bg-emerald-100 text-emerald-700',
+    Icon: CheckCircle2,
+  },
+  partial: {
+    text: 'Đạt một phần',
+    bg: 'bg-amber-50/70',
+    border: 'border-amber-200/90',
+    pill: 'bg-amber-100 text-amber-800',
+    Icon: AlertTriangle,
+  },
+  fail: {
+    text: 'Chưa đạt',
+    bg: 'bg-rose-50/70',
+    border: 'border-rose-200/90',
+    pill: 'bg-rose-100 text-rose-700',
+    Icon: XCircle,
+  },
+};
+
+function inferRuleStatus(
+  ruleText: string,
+  critScore: number | null,
+  failedReasons: string[],
+  recoveryWarnings: string[],
+): RuleStatus {
+  const upper = ruleText.toUpperCase();
+  const joinedFailures = failedReasons.join(' ').toLowerCase();
+
+  if (
+    (upper.includes('SESSION_TIME') && /time|limit|duration|phút/.test(joinedFailures)) ||
+    (upper.includes('VOLUME_WEEKLY') && /volume|mev|mrv|set/.test(joinedFailures)) ||
+    (upper.includes('TRACK_REP') && /track|rep/.test(joinedFailures)) ||
+    (upper.includes('COMPOUND_FIRST') && /compound|order|structure/.test(joinedFailures)) ||
+    (upper.includes('SUB_MUSCLE') && /injury|equipment|chấn thương|thiết bị/.test(joinedFailures)) ||
+    (upper.includes('RECOVERY_48H') && /recovery|48h|giãn cách/.test(joinedFailures))
+  ) {
+    return 'fail';
+  }
+  if (upper.includes('RECOVERY_48H') && recoveryWarnings.length > 0) {
+    return 'partial';
+  }
+  if (critScore === null) return 'partial';
+  if (critScore >= 90) return 'pass';
+  if (critScore >= 75) return 'partial';
+  return 'fail';
+}
+
+function resolveCriterionRuleItems(
+  critMeta: (typeof SYSTEM_CRITERIA_META)[number],
+  critObj:
+    | {
+        score?: number;
+        rationale?: string;
+        rules_applied?: string[];
+        rule_checks?: Array<{ rule: string; status: RuleStatus; note?: string }>;
+      }
+    | undefined,
+  critScore: number | null,
+  failedReasons: string[],
+  recoveryWarnings: string[],
+): ResolvedRuleItem[] {
+  const defaultByCode = new Map<string, string>();
+  for (const defRule of critMeta.defaultRules) {
+    const code = defRule.split(':')[0]?.trim().toUpperCase();
+    if (code) defaultByCode.set(code, defRule);
+  }
+
+  if (Array.isArray(critObj?.rule_checks) && critObj!.rule_checks.length > 0) {
+    return critObj!.rule_checks.map((chk) => {
+      const code = String(chk.rule ?? '').trim();
+      const matchedDef = defaultByCode.get(code.toUpperCase());
+      return {
+        label: matchedDef || code,
+        status: chk.status === 'fail' || chk.status === 'partial' ? chk.status : 'pass',
+        note: chk.note?.trim() || undefined,
+      };
+    });
+  }
+
+  const rawRules =
+    critObj && Array.isArray(critObj.rules_applied) && critObj.rules_applied.length > 0
+      ? critObj.rules_applied
+      : [...critMeta.defaultRules];
+
+  return rawRules.map((rule) => {
+    const codePrefix = rule.split(':')[0]?.trim().toUpperCase();
+    const matchedDef = codePrefix ? defaultByCode.get(codePrefix) : undefined;
+    return {
+      label: matchedDef && rule.trim().toUpperCase() === codePrefix ? matchedDef : rule,
+      status: inferRuleStatus(rule, critScore, failedReasons, recoveryWarnings),
+    };
+  });
+}
+
 const SYSTEM_CRITERIA_META = [
   {
     key: 'volume_and_track_alignment',
@@ -364,7 +474,6 @@ function OutputPlanSection({ output }: { output: Record<string, unknown> }) {
     : typeof output.summary === 'string'
     ? output.summary
     : null;
-  const disclaimer = typeof output.medical_disclaimer === 'string' ? output.medical_disclaimer : null;
 
   return (
     <div className="rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] p-4 space-y-3.5">
@@ -471,12 +580,6 @@ function OutputPlanSection({ output }: { output: Record<string, unknown> }) {
         <div className="rounded-lg bg-[#F8FAFC] border border-dashed border-[#E5E7EB] p-3 text-xs text-[#6B7280] flex items-center gap-2">
           <Sparkles className="w-4 h-4 text-[#2563EB] shrink-0" />
           <span>Bản ghi mẫu chỉ lưu tóm tắt giáo án ({planTitle}) không kèm danh sách bài tập chi tiết từng ngày.</span>
-        </div>
-      )}
-
-      {disclaimer && (
-        <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-          {disclaimer}
         </div>
       )}
     </div>
@@ -702,13 +805,24 @@ export const PlannerDetailDrawer: React.FC<{
                               : (a.score_breakdown?.[c.key] ?? null);
                           const critRationale =
                             typeof critObj === 'object' && critObj !== null ? critObj.rationale : null;
-                          const appliedRules =
-                            typeof critObj === 'object' && critObj !== null && Array.isArray(critObj.rules_applied) && critObj.rules_applied.length > 0
-                              ? critObj.rules_applied
-                              : c.defaultRules;
+                          const ruleItems = resolveCriterionRuleItems(
+                            c,
+                            typeof critObj === 'object' && critObj !== null ? critObj : undefined,
+                            critScore,
+                            a.failed_reasons,
+                            a.recovery_warnings,
+                          );
+                          const scoreBarColor =
+                            critScore === null
+                              ? 'bg-slate-300'
+                              : critScore >= 90
+                              ? 'bg-emerald-500'
+                              : critScore >= 75
+                              ? 'bg-amber-400'
+                              : 'bg-rose-500';
 
                           return (
-                            <div key={c.key} className="bg-white border border-[#E5E7EB] rounded-lg p-3 space-y-2 flex flex-col justify-between">
+                            <div key={c.key} className="bg-white border border-[#E5E7EB] rounded-lg p-3 space-y-2.5 flex flex-col justify-between">
                               <div className="space-y-1.5">
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="font-semibold text-[#111111]">{c.label}</span>
@@ -716,26 +830,75 @@ export const PlannerDetailDrawer: React.FC<{
                                     Trọng số {c.weight}
                                   </span>
                                 </div>
-                                <div className="font-mono font-bold text-base text-[#111111]">
-                                  {critScore !== null ? `${critScore}/100` : '—'}
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="font-mono font-bold text-base text-[#111111]">
+                                    {critScore !== null ? `${critScore}/100` : '—'}
+                                  </div>
+                                  {critScore !== null && (
+                                    <span
+                                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                        critScore >= 90
+                                          ? 'bg-emerald-50 text-emerald-700'
+                                          : critScore >= 75
+                                          ? 'bg-amber-50 text-amber-700'
+                                          : 'bg-rose-50 text-rose-700'
+                                      }`}
+                                    >
+                                      {critScore >= 90 ? 'Đạt chuẩn' : critScore >= 75 ? 'Khá' : 'Cần cải thiện'}
+                                    </span>
+                                  )}
                                 </div>
-                                <div className="text-[#111111] leading-snug">
+                                <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all ${scoreBarColor}`}
+                                    style={{ width: `${Math.max(0, Math.min(100, critScore ?? 0))}%` }}
+                                  />
+                                </div>
+                                <div className="text-[#111111] leading-snug pt-0.5">
                                   <span className="font-semibold text-[#6B7280]">Lý do chấm: </span>
                                   {critRationale || 'Đánh giá dựa trên các chỉ số volume, cấu trúc bài tập và thời gian ước tính.'}
                                 </div>
                               </div>
 
-                              <div className="pt-2 border-t border-slate-100 space-y-1">
+                              <div className="pt-2 border-t border-slate-100 space-y-1.5">
                                 <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-[0.04em] text-[#2563EB]">
                                   <BookOpen className="w-3 h-3" />
                                   <span>Căn cứ Rule hệ thống</span>
                                 </div>
-                                <ul className="space-y-1 text-[10px] text-[#6B7280] leading-snug">
-                                  {appliedRules.map((rule, rIdx) => (
-                                    <li key={rIdx} className="bg-[#F8FAFC] border border-slate-200/80 rounded px-2 py-1 break-words">
-                                      {rule}
-                                    </li>
-                                  ))}
+                                <ul className="space-y-1.5 text-[10px] leading-snug">
+                                  {ruleItems.map((item, rIdx) => {
+                                    const badge = RULE_STATUS_BADGE[item.status];
+                                    const StatusIcon = badge.Icon;
+                                    return (
+                                      <li
+                                        key={rIdx}
+                                        className={`${badge.bg} border ${badge.border} rounded-md px-2 py-1.5 space-y-1`}
+                                      >
+                                        <div className="flex items-start justify-between gap-1.5">
+                                          <div className="flex items-start gap-1.5 min-w-0">
+                                            <StatusIcon className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                                              item.status === 'pass'
+                                                ? 'text-emerald-600'
+                                                : item.status === 'partial'
+                                                ? 'text-amber-600'
+                                                : 'text-rose-600'
+                                            }`} />
+                                            <span className="text-[#111111] font-medium break-words">
+                                              {item.label}
+                                            </span>
+                                          </div>
+                                          <span className={`shrink-0 px-1.5 py-0.5 rounded font-bold text-[9px] whitespace-nowrap ${badge.pill}`}>
+                                            {badge.text}
+                                          </span>
+                                        </div>
+                                        {item.note && (
+                                          <p className="text-[10px] text-[#475569] pl-5 leading-snug">
+                                            {item.note}
+                                          </p>
+                                        )}
+                                      </li>
+                                    );
+                                  })}
                                 </ul>
                               </div>
                             </div>

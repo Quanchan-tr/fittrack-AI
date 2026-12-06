@@ -96,23 +96,40 @@ object PoseExerciseCatalog {
     fun findOption(key: String): PoseExerciseOption =
         byKey[key] ?: ALL.first()
 
-    fun mapExerciseIds(items: List<ExerciseDto>): Map<String, String> {
-        val map = mutableMapOf<String, String>()
+    fun mapExercises(items: List<ExerciseDto>): Map<String, ExerciseDto> {
+        val map = mutableMapOf<String, ExerciseDto>()
+
+        fun hasRichInfo(ex: ExerciseDto): Boolean =
+            !ex.gifUrl.isNullOrBlank() ||
+                !ex.thumbnailUrl.isNullOrBlank() ||
+                ex.instructions.isNotEmpty() ||
+                !ex.description.isNullOrBlank()
+
+        fun assignIfBetter(key: String, ex: ExerciseDto) {
+            val existing = map[key]
+            if (existing == null || (!hasRichInfo(existing) && hasRichInfo(ex))) {
+                map[key] = ex
+            }
+        }
+
         for (ex in items) {
             val key = ex.poseRulesKey?.lowercase()?.removeSuffix("_v1")
-            if (key != null && byKey.containsKey(key) && !map.containsKey(key)) {
-                map[key] = ex.id
+            if (key != null && byKey.containsKey(key)) {
+                assignIfBetter(key, ex)
             }
         }
         for (ex in items) {
             val name = ex.name.lowercase()
             for (opt in ALL) {
-                if (!map.containsKey(opt.key) && opt.keywords.any { name.contains(it) }) {
-                    map[opt.key] = ex.id
+                if (opt.keywords.any { name.contains(it) }) {
+                    assignIfBetter(opt.key, ex)
                     break
                 }
             }
         }
         return map
     }
+
+    fun mapExerciseIds(items: List<ExerciseDto>): Map<String, String> =
+        mapExercises(items).mapValues { it.value.id }
 }

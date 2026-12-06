@@ -64,6 +64,41 @@ class ProcessPoseCheckJob implements ShouldQueue
 
         $rulesKey = $session->exercise?->pose_rules_key ?? 'squat_v1';
 
+        if (!empty($session->hash)) {
+            $cachedSession = PoseCheckSession::query()
+                ->where('mode', 'upload')
+                ->where('status', 'completed')
+                ->where('exercise_id', $session->exercise_id)
+                ->where('hash', $session->hash)
+                ->where('id', '!=', $session->id)
+                ->whereNotNull('feedback_json')
+                ->latest('completed_at')
+                ->first();
+
+            if ($cachedSession !== null) {
+                $session->update([
+                    'status'             => 'completed',
+                    'rep_count'          => $cachedSession->rep_count ?? 0,
+                    'score'              => $cachedSession->score ?? 0,
+                    'video_duration_sec' => $cachedSession->video_duration_sec,
+                    'feedback_json'      => $cachedSession->feedback_json,
+                    'worker_version'     => $cachedSession->worker_version ?? '2.0.0',
+                    'completed_at'       => now(),
+                ]);
+
+                if ($session->user && ((int) ($cachedSession->rep_count ?? 0) > 0 || (float) ($cachedSession->score ?? 0) > 0)) {
+                    $gamificationService->recordPoseCheckQuest($session->user, $session->id);
+                }
+
+                Log::info("ProcessPoseCheckJob: reused cached pose result for session {$this->sessionId}", [
+                    'reused_from_session_id' => $cachedSession->id,
+                    'hash'                   => $session->hash,
+                ]);
+
+                return;
+            }
+        }
+
         // Resolve the absolute path on the shared Docker volume.
         // The Python worker reads the file directly from the filesystem;
         // no presigned URL or S3 download needed.
@@ -81,12 +116,15 @@ class ProcessPoseCheckJob implements ShouldQueue
         );
 
         $session->update([
-            'status'         => 'completed',
-            'rep_count'      => $result['rep_count'] ?? 0,
-            'score'          => $result['score'] ?? 0,
-            'feedback_json'  => $result['feedback_json'] ?? null,
-            'worker_version' => $result['worker_version'] ?? '2.0.0',
-            'completed_at'   => now(),
+            'status'             => 'completed',
+            'rep_count'          => $result['rep_count'] ?? 0,
+            'score'              => $result['score'] ?? 0,
+            'video_duration_sec' => isset($result['video_duration_sec'])
+                ? round((float) $result['video_duration_sec'], 2)
+                : null,
+            'feedback_json'      => $result['feedback_json'] ?? null,
+            'worker_version'     => $result['worker_version'] ?? '2.0.0',
+            'completed_at'       => now(),
         ]);
 
         if ($session->user && ((int) ($result['rep_count'] ?? 0) > 0 || (float) ($result['score'] ?? 0) > 0)) {

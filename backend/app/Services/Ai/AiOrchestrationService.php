@@ -1250,6 +1250,7 @@ PROGRAMMING RULES:
             'accept_threshold' => $this->config->calibratedAcceptThreshold() ?? 90.0,
             'volume_and_track_alignment' => [
                 'weight' => '40%',
+                'rule_codes' => ['RULE_VOLUME_WEEKLY_MEV', 'RULE_TRACK_REP_RANGE'],
                 'weekly_mev_mrv' => $this->config->volumeLandmarksForLevel($userLevel),
                 'goal_track' => $goalMode,
                 'rep_ranges' => [
@@ -1260,18 +1261,18 @@ PROGRAMMING RULES:
             ],
             'structure_and_sub_muscle_coverage' => [
                 'weight' => '30%',
+                'rule_codes' => ['RULE_COMPOUND_FIRST', 'RULE_SUB_MUSCLE_VARIETY'],
                 'rules' => [
-                    'Compound trước Isolation trong mỗi buổi tập',
-                    'Phủ đủ nhóm cơ phụ & đa góc tác động cho chest/back/quads',
-                    'Loại trừ tuyệt đối bài tập xung đột injury_exclusions hoặc thiếu thiết bị',
+                    'RULE_COMPOUND_FIRST: Compound trước Isolation trong mỗi buổi tập',
+                    'RULE_SUB_MUSCLE_VARIETY: Phủ đủ nhóm cơ phụ & đa góc tác động cho chest/back/quads; loại trừ tuyệt đối bài tập xung đột injury_exclusions hoặc thiếu thiết bị',
                 ],
             ],
             'recovery_and_time' => [
                 'weight' => '30%',
+                'rule_codes' => ['RULE_SESSION_TIME_LIMIT', 'RULE_RECOVERY_48H_GAP'],
                 'rules' => [
-                    "Thời lượng ước tính mỗi buổi <= {$hardLimitMin} phút",
-                    'Giãn cách tối thiểu 48h trước khi lặp lại cùng nhóm cơ chính',
-                    'Tổng set trực tiếp + gián tiếp <= 18 set/tuần cho tay trước, tay sau, vai trước',
+                    "RULE_SESSION_TIME_LIMIT: Thời lượng ước tính mỗi buổi <= {$hardLimitMin} phút",
+                    'RULE_RECOVERY_48H_GAP: Giãn cách tối thiểu 48h trước khi lặp lại cùng nhóm cơ chính; tổng set trực tiếp + gián tiếp <= 18 set/tuần cho tay trước, tay sau, vai trước',
                 ],
             ],
         ];
@@ -1283,7 +1284,7 @@ PROGRAMMING RULES:
             'messages' => [
                 [
                     'role' => 'system',
-                    'content' => 'You are an expert Strength & Conditioning Coach acting as an objective plan quality judge. Evaluate the workout plan strictly against the provided `system_rules`, `user_profile`, and `computed_metrics`. Score 0-100 on 3 criteria: `volume_and_track_alignment`, `structure_and_sub_muscle_coverage`, `recovery_and_time`. For EACH criterion, respond in concise Vietnamese explaining WHY it received that score (what matched or was deducted) and list exact rule codes/names cited in `rules_applied`. Respond ONLY with JSON: {"volume_and_track_alignment":{"score":number,"rationale":string,"rules_applied":[string]},"structure_and_sub_muscle_coverage":{"score":number,"rationale":string,"rules_applied":[string]},"recovery_and_time":{"score":number,"rationale":string,"rules_applied":[string]},"overall_rationale":string}.',
+                    'content' => 'Bạn là chuyên gia Strength & Conditioning đóng vai trò giám khảo đánh giá khách quan chất lượng giáo án tập luyện. Hãy chấm điểm giáo án từ 0–100 dựa nghiêm ngặt trên `system_rules`, `user_profile` và `computed_metrics` theo 3 tiêu chí: `volume_and_track_alignment`, `structure_and_sub_muscle_coverage`, `recovery_and_time`. BẮT BUỘC: toàn bộ `rationale`, `overall_rationale` và `rule_checks[].note` phải viết 100% bằng TIẾNG VIỆT CÓ DẤU tự nhiên, giải thích rõ vì sao đạt điểm đó (điểm mạnh/điểm bị trừ) và tuyệt đối không viết câu tiếng Anh. Với mỗi tiêu chí, trả về thêm `rule_checks` đánh giá từng mã rule trong `rule_codes` với `status` thuộc `"pass"` (Đạt), `"partial"` (Đạt một phần) hoặc `"fail"` (Chưa đạt), kèm `note` ngắn bằng tiếng Việt. Chỉ trả về JSON hợp lệ theo đúng cấu trúc: {"volume_and_track_alignment":{"score":number,"rationale":string,"rules_applied":[string],"rule_checks":[{"rule":string,"status":"pass"|"partial"|"fail","note":string}]},"structure_and_sub_muscle_coverage":{"score":number,"rationale":string,"rules_applied":[string],"rule_checks":[{"rule":string,"status":"pass"|"partial"|"fail","note":string}]},"recovery_and_time":{"score":number,"rationale":string,"rules_applied":[string],"rule_checks":[{"rule":string,"status":"pass"|"partial"|"fail","note":string}]},"overall_rationale":string}.',
                 ],
                 [
                     'role' => 'user',
@@ -1345,6 +1346,27 @@ PROGRAMMING RULES:
             $normalizeRules = static fn (mixed $rawRules): array => is_array($rawRules)
                 ? array_values(array_filter(array_map('strval', $rawRules), fn (string $r) => trim($r) !== ''))
                 : [];
+            $normalizeChecks = static function (mixed $rawChecks): array {
+                if (!is_array($rawChecks)) {
+                    return [];
+                }
+                $out = [];
+                foreach ($rawChecks as $item) {
+                    if (!is_array($item) || trim((string) ($item['rule'] ?? '')) === '') {
+                        continue;
+                    }
+                    $st = strtolower(trim((string) ($item['status'] ?? 'pass')));
+                    if (!in_array($st, ['pass', 'partial', 'fail'], true)) {
+                        $st = 'pass';
+                    }
+                    $out[] = [
+                        'rule' => trim((string) $item['rule']),
+                        'status' => $st,
+                        'note' => trim((string) ($item['note'] ?? '')),
+                    ];
+                }
+                return $out;
+            };
 
             return [
                 'ok' => true,
@@ -1356,16 +1378,19 @@ PROGRAMMING RULES:
                         'score' => (float) $decoded['volume_and_track_alignment']['score'],
                         'rationale' => (string) $decoded['volume_and_track_alignment']['rationale'],
                         'rules_applied' => $normalizeRules($decoded['volume_and_track_alignment']['rules_applied'] ?? []),
+                        'rule_checks' => $normalizeChecks($decoded['volume_and_track_alignment']['rule_checks'] ?? []),
                     ],
                     'structure_and_sub_muscle_coverage' => [
                         'score' => (float) $decoded['structure_and_sub_muscle_coverage']['score'],
                         'rationale' => (string) $decoded['structure_and_sub_muscle_coverage']['rationale'],
                         'rules_applied' => $normalizeRules($decoded['structure_and_sub_muscle_coverage']['rules_applied'] ?? []),
+                        'rule_checks' => $normalizeChecks($decoded['structure_and_sub_muscle_coverage']['rule_checks'] ?? []),
                     ],
                     'recovery_and_time' => [
                         'score' => (float) $decoded['recovery_and_time']['score'],
                         'rationale' => (string) $decoded['recovery_and_time']['rationale'],
                         'rules_applied' => $normalizeRules($decoded['recovery_and_time']['rules_applied'] ?? []),
+                        'rule_checks' => $normalizeChecks($decoded['recovery_and_time']['rule_checks'] ?? []),
                     ],
                 ],
                 'overall_rationale' => (string) $decoded['overall_rationale'],
@@ -1403,6 +1428,18 @@ PROGRAMMING RULES:
                 'rules_applied' => [
                     'type' => 'array',
                     'items' => ['type' => 'string'],
+                ],
+                'rule_checks' => [
+                    'type' => 'array',
+                    'items' => [
+                        'type' => 'object',
+                        'required' => ['rule', 'status'],
+                        'properties' => [
+                            'rule' => ['type' => 'string'],
+                            'status' => ['type' => 'string', 'enum' => ['pass', 'partial', 'fail']],
+                            'note' => ['type' => 'string'],
+                        ],
+                    ],
                 ],
             ],
         ];
@@ -1498,7 +1535,27 @@ PROGRAMMING RULES:
             return null;
         }
 
-        $regions = implode(', ', $injuryExclusions);
+        $labelMap = [
+            'knee' => 'khớp gối',
+            'knee_pain' => 'khớp gối',
+            'lower_back' => 'cột sống thắt lưng',
+            'lower_back_pain' => 'cột sống thắt lưng',
+            'back' => 'vùng lưng',
+            'shoulder' => 'khớp vai',
+            'shoulder_pain' => 'khớp vai',
+            'wrist' => 'cổ tay',
+            'elbow' => 'khuỷu tay',
+            'ankle' => 'cổ chân',
+        ];
+        $labels = [];
+        foreach ($injuryExclusions as $item) {
+            $norm = strtolower(trim((string) $item));
+            $label = $labelMap[$norm] ?? $item;
+            if (!in_array($label, $labels, true)) {
+                $labels[] = $label;
+            }
+        }
+        $regions = implode(', ', $labels);
 
         return "Lưu ý an toàn y tế: Hệ thống chỉ thực hiện lọc loại trừ các bài tập tạo áp lực lên vùng đã khai báo ({$regions}), KHÔNG chẩn đoán hay kê bài tập phục hồi chức năng. Vui lòng tham khảo ý kiến bác sĩ hoặc chuyên gia vật lý trị liệu nếu xuất hiện cơn đau.";
     }

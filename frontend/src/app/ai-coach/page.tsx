@@ -27,6 +27,9 @@ import {
   Zap,
   Camera,
   CameraOff,
+  ChevronDown,
+  ChevronUp,
+  BookOpen,
 } from 'lucide-react';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { AiWorkoutPlannerWizard } from '@/components/ai/AiWorkoutPlannerWizard';
@@ -43,6 +46,53 @@ interface RepLog {
   issues: PoseFeedbackIssue[];
   timestamp: number;
   timestampSec?: number;
+}
+
+interface PoseExerciseDetail {
+  id: string;
+  name?: string;
+  gif_url?: string | null;
+  thumbnail_url?: string | null;
+  description?: string | null;
+  instructions?: string[] | string | null;
+  target_muscle?: string | null;
+  body_part?: string | null;
+  muscle_group?: string | null;
+  equipment?: string | null;
+  difficulty?: string | null;
+  pose_rules_key?: string | null;
+}
+
+interface ServerUploadSessionResult {
+  sessionId: string;
+  status: 'pending' | 'processing' | 'completed' | 'failed';
+  repCount: number;
+  validRepCount: number;
+  score: number;
+  repLogs: RepLog[];
+  errorMessage?: string;
+}
+
+function extractInstructionSteps(detail?: PoseExerciseDetail | null): string[] {
+  if (!detail) return [];
+  if (Array.isArray(detail.instructions)) {
+    return detail.instructions.map((s) => String(s).trim()).filter(Boolean).slice(0, 5);
+  }
+  const raw = typeof detail.instructions === 'string' && detail.instructions.trim()
+    ? detail.instructions
+    : detail.description || '';
+  return raw
+    .split(/\.\s+|\r?\n+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 4)
+    .slice(0, 5);
+}
+
+function hasExerciseRichInfo(ex: PoseExerciseDetail): boolean {
+  const hasInst = Array.isArray(ex.instructions)
+    ? ex.instructions.length > 0
+    : Boolean(ex.instructions && ex.instructions.trim());
+  return Boolean(ex.gif_url || ex.thumbnail_url || hasInst || ex.description);
 }
 
 // ─── Score colour helper ──────────────────────────────────────────────────────
@@ -81,40 +131,62 @@ export default function AiCoachPage() {
   const [activeTab, setActiveTab] = useState<TabType>('pose');
   const [poseExercise, setPoseExercise] = useState<ExerciseType>('squat');
   const [poseExerciseIds, setPoseExerciseIds] = useState<Partial<Record<ExerciseType, string>>>({});
+  const [poseExerciseDetails, setPoseExerciseDetails] = useState<Partial<Record<ExerciseType, PoseExerciseDetail>>>({});
+  const [isGuideOpen, setIsGuideOpen] = useState(true);
+  const [guideMediaError, setGuideMediaError] = useState(false);
   const [repLogs, setRepLogs] = useState<RepLog[]>([]);
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement>(null);
+  const serverPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [isUploadAnalyzing, setIsUploadAnalyzing] = useState(false);
   const [uploadResult, setUploadResult] = useState<any>(null);
+  const [serverUploadSession, setServerUploadSession] = useState<ServerUploadSessionResult | null>(null);
+
+  const stopServerPolling = useCallback(() => {
+    if (serverPollRef.current) {
+      clearInterval(serverPollRef.current);
+      serverPollRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => stopServerPolling, [stopServerPolling]);
 
   useEffect(() => {
     let cancelled = false;
     apiRequest<{
-      data?: Array<{ id: string; name?: string; pose_rules_key?: string | null }>;
+      data?: PoseExerciseDetail[];
     }>('/exercises?has_pose_check=true&per_page=100')
       .then((res) => {
         if (cancelled || !Array.isArray(res?.data)) return;
         const map: Partial<Record<ExerciseType, string>> = {};
+        const detailMap: Partial<Record<ExerciseType, PoseExerciseDetail>> = {};
+        const assignIfBetter = (typedKey: ExerciseType, ex: PoseExerciseDetail) => {
+          if (!map[typedKey]) {
+            map[typedKey] = ex.id;
+            detailMap[typedKey] = ex;
+          } else if (detailMap[typedKey] && !hasExerciseRichInfo(detailMap[typedKey]!) && hasExerciseRichInfo(ex)) {
+            map[typedKey] = ex.id;
+            detailMap[typedKey] = ex;
+          }
+        };
         for (const ex of res.data) {
           const key = (ex.pose_rules_key || '').toLowerCase().replace(/_v1$/, '');
           if (SUPPORTED_POSE_KEYS.has(key)) {
-            const typedKey = key as ExerciseType;
-            if (!map[typedKey]) {
-              map[typedKey] = ex.id;
-            }
+            assignIfBetter(key as ExerciseType, ex);
           }
         }
         for (const ex of res.data) {
           const name = (ex.name || '').toLowerCase();
           for (const pat of POSE_NAME_FALLBACK_PATTERNS) {
-            if (!map[pat.key] && pat.keywords.some((kw) => name.includes(kw))) {
-              map[pat.key] = ex.id;
+            if (pat.keywords.some((kw) => name.includes(kw))) {
+              assignIfBetter(pat.key, ex);
               break;
             }
           }
         }
         setPoseExerciseIds(map);
+        setPoseExerciseDetails(detailMap);
       })
       .catch(() => {});
     return () => {
@@ -220,6 +292,20 @@ export default function AiCoachPage() {
 
   const selectedExerciseMeta =
     POSE_EXERCISES.find((ex) => ex.id === poseExercise) ?? POSE_EXERCISES[0];
+  const selectedExerciseDetail = poseExerciseDetails[poseExercise];
+  const selectedGuideMedia = selectedExerciseDetail?.gif_url || selectedExerciseDetail?.thumbnail_url || null;
+  const selectedGuideSteps = extractInstructionSteps(selectedExerciseDetail);
+  const selectedMuscleLabel =
+    selectedExerciseDetail?.target_muscle ||
+    selectedExerciseDetail?.body_part ||
+    selectedExerciseDetail?.muscle_group ||
+    null;
+
+  useEffect(() => {
+    if (isRunning) {
+      setIsGuideOpen(false);
+    }
+  }, [isRunning]);
 
   // Start / Stop handler
   const handleToggleSession = async () => {
@@ -233,6 +319,9 @@ export default function AiCoachPage() {
       }
     } else {
       // Start new live camera session
+      stopServerPolling();
+      setServerUploadSession(null);
+      setUploadResult(null);
       activeSessionSourceRef.current = 'camera';
       setRepLogs([]);
       setSaveSuccess(false);
@@ -244,23 +333,108 @@ export default function AiCoachPage() {
   // Exercise change resets state
   const handleExerciseChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     if (isRunning) return; // Can't change mid-session
+    stopServerPolling();
+    setServerUploadSession(null);
+    setUploadResult(null);
+    setGuideMediaError(false);
+    setIsGuideOpen(true);
     setPoseExercise(e.target.value as ExerciseType);
     reset();
     setRepLogs([]);
   };
+
+  const pollServerUploadSession = useCallback(
+    (sessionId: string) => {
+      stopServerPolling();
+      let attempts = 0;
+      const pollOnce = async () => {
+        attempts += 1;
+        if (attempts > 60) {
+          stopServerPolling();
+          return;
+        }
+        try {
+          const res = await apiRequest<{ data?: any }>(`/pose-check/sessions/${sessionId}`);
+          const data = res?.data;
+          if (!data) return;
+
+          if (data.status === 'completed') {
+            stopServerPolling();
+            const fb = data.feedback_json ?? {};
+            const rawReps: any[] = Array.isArray(fb.rep_feedback) ? fb.rep_feedback : [];
+            const mappedLogs: RepLog[] = rawReps.map((r: any, idx: number) => ({
+              repNumber: Number(r.rep_number ?? idx + 1),
+              score: Math.round(Number(r.score ?? 0)),
+              status: (r.status ?? 'GOOD_REP') as RepStatus,
+              isRepValid: r.is_rep_valid !== false,
+              timestamp: Date.now(),
+              timestampSec: typeof r.timestamp_sec === 'number' ? r.timestamp_sec : undefined,
+              issues: Array.isArray(r.issues)
+                ? r.issues.map((iss: any) => ({
+                    issueCode: String(iss.issue_code ?? 'FORM_ISSUE'),
+                    severity: (iss.severity === 'high' || iss.severity === 'medium' || iss.severity === 'low'
+                      ? iss.severity
+                      : 'medium') as PoseFeedbackIssue['severity'],
+                    message: String(iss.message ?? ''),
+                    detail: iss.detail ?? undefined,
+                    evidence: iss.evidence ?? undefined,
+                  }))
+                : [],
+            }));
+            const finalReps = Number(data.rep_count ?? fb.rep_count ?? mappedLogs.length);
+            const finalValid = Number(
+              fb.valid_rep_count ?? mappedLogs.filter((r) => r.isRepValid).length
+            );
+            const finalScore = Math.round(Number(data.score ?? fb.score ?? 0));
+
+            setServerUploadSession({
+              sessionId,
+              status: 'completed',
+              repCount: finalReps,
+              validRepCount: finalValid,
+              score: finalScore,
+              repLogs: mappedLogs,
+            });
+            setUploadResult({
+              session_id: sessionId,
+              message: `Kết quả chuẩn hóa từ AI Server: ${finalReps} chu kỳ • Điểm form ${finalScore}/100 (ổn định & đã lưu lịch sử).`,
+            });
+          } else if (data.status === 'failed') {
+            stopServerPolling();
+            setServerUploadSession({
+              sessionId,
+              status: 'failed',
+              repCount: 0,
+              validRepCount: 0,
+              score: 0,
+              repLogs: [],
+              errorMessage: data.error_message || 'AI Server không thể xử lý video này.',
+            });
+          }
+        } catch {
+          // Non-fatal transient polling error; retry on next tick
+        }
+      };
+
+      serverPollRef.current = setInterval(pollOnce, 2000);
+    },
+    [stopServerPolling]
+  );
 
   // Upload video for analysis (supports local client-side analysis when backend is unavailable)
   const handleVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    stopServerPolling();
     setIsUploadAnalyzing(true);
     setUploadResult(null);
+    setServerUploadSession(null);
 
     let sessionId = generateUUID();
     let isServerUploaded = false;
 
-    // 1. Optional background sync with backend if running (non-blocking)
+    // 1. Upload to backend for deterministic server-side analysis
     const exerciseId = poseExerciseIds[poseExercise];
     if (exerciseId) {
       try {
@@ -279,13 +453,22 @@ export default function AiCoachPage() {
         if (result?.data?.session_id) {
           sessionId = result.data.session_id;
           isServerUploaded = true;
+          setServerUploadSession({
+            sessionId,
+            status: 'processing',
+            repCount: 0,
+            validRepCount: 0,
+            score: 0,
+            repLogs: [],
+          });
+          pollServerUploadSession(sessionId);
         }
       } catch (err) {
         console.warn('[AiCoachPage] Server upload offline (using direct MediaPipe analysis):', err);
       }
     }
 
-    // 2. Run local MediaPipe AI analysis on uploaded video directly in the viewport
+    // 2. Run local MediaPipe AI preview on uploaded video directly in the viewport
     try {
       activeSessionSourceRef.current = isServerUploaded ? 'upload_synced' : 'upload_local';
       setRepLogs([]);
@@ -295,7 +478,7 @@ export default function AiCoachPage() {
       setUploadResult({
         session_id: sessionId,
         message: isServerUploaded
-          ? `Video đã tải lên server và đang phân tích trực tiếp bằng MediaPipe AI (Session: ${sessionId.slice(0, 8)}...).`
+          ? `Video đã tải lên AI Server (Session: ${sessionId.slice(0, 8)}...). Đang phát xem trước và đồng bộ kết quả chuẩn hóa...`
           : `Đang phát và phân tích video trực tiếp bằng MediaPipe AI (Session: ${sessionId.slice(0, 8)}...).`,
       });
     } catch (err: any) {
@@ -309,6 +492,15 @@ export default function AiCoachPage() {
 
 
 
+
+  const isUsingServerResult =
+    !isRunning && serverUploadSession?.status === 'completed';
+  const displayedRepCount = isUsingServerResult ? serverUploadSession.repCount : metrics.repCount;
+  const displayedValidRepCount = isUsingServerResult
+    ? serverUploadSession.validRepCount
+    : metrics.validRepCount;
+  const displayedScore = isUsingServerResult ? serverUploadSession.score : metrics.score;
+  const displayedRepLogs = isUsingServerResult ? serverUploadSession.repLogs : repLogs;
 
   // ─── Render ───────────────────────────────────────────────────────────────
 
@@ -679,18 +871,106 @@ export default function AiCoachPage() {
                 </p>
               </div>
 
+              {/* Exercise Guide Card */}
+              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setIsGuideOpen((v) => !v)}
+                  className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-slate-50/80 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <BookOpen className="w-4 h-4 text-[#FF5722] shrink-0" />
+                    <span className="text-xs font-bold text-slate-700 uppercase tracking-wide truncate">
+                      Hướng dẫn bài tập
+                    </span>
+                  </div>
+                  {isGuideOpen ? (
+                    <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                  )}
+                </button>
+
+                {isGuideOpen && (
+                  <div className="px-4 pb-4 pt-1 border-t border-slate-100 space-y-3">
+                    {selectedGuideMedia && !guideMediaError && (
+                      <div className="rounded-lg bg-slate-50 border border-slate-100 p-2 flex items-center justify-center overflow-hidden">
+                        <img
+                          src={selectedGuideMedia}
+                          alt={selectedExerciseDetail?.name || selectedExerciseMeta.label}
+                          onError={() => setGuideMediaError(true)}
+                          className="max-h-44 w-auto object-contain rounded"
+                        />
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5">
+                      <div className="text-xs font-bold text-slate-900 capitalize">
+                        {selectedExerciseDetail?.name || selectedExerciseMeta.label}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {selectedMuscleLabel && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 text-[10px] font-semibold capitalize">
+                            Nhóm cơ: {selectedMuscleLabel}
+                          </span>
+                        )}
+                        {selectedExerciseDetail?.equipment && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-semibold capitalize">
+                            Dụng cụ: {selectedExerciseDetail.equipment}
+                          </span>
+                        )}
+                        {selectedExerciseDetail?.difficulty && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold capitalize">
+                            Độ khó: {selectedExerciseDetail.difficulty}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg bg-amber-50/70 border border-amber-200/70 px-2.5 py-2 text-[11px] text-amber-900 leading-snug">
+                      <span className="font-bold">Góc quay chuẩn:</span> {selectedExerciseMeta.cameraHint}
+                    </div>
+
+                    {selectedGuideSteps.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-bold text-slate-600 uppercase tracking-wide">
+                          Kỹ thuật thực hiện
+                        </div>
+                        <ol className="space-y-1 text-[11px] text-slate-600 list-decimal list-inside leading-relaxed">
+                          {selectedGuideSteps.map((step, idx) => (
+                            <li key={idx}>{step}</li>
+                          ))}
+                        </ol>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* Score + Rep Metrics */}
               <div className="bg-white p-4 rounded-xl border border-slate-200">
-                <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wide mb-3">
-                  Thống kê phiên tập
-                </h3>
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wide">
+                    Thống kê phiên tập
+                  </h3>
+                  {isUsingServerResult && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      Kết quả chuẩn hóa
+                    </span>
+                  )}
+                  {!isUsingServerResult && serverUploadSession?.status === 'processing' && (
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
+                      Đang đồng bộ AI Server...
+                    </span>
+                  )}
+                </div>
                 <div className="grid grid-cols-3 gap-2">
                   <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200 text-center">
                     <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide block">
                       Chu kỳ
                     </span>
                     <div className="text-2xl font-black text-slate-900 mt-0.5 tabular-nums">
-                      {metrics.repCount}
+                      {displayedRepCount}
                     </div>
                   </div>
                   <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200 text-center">
@@ -698,7 +978,7 @@ export default function AiCoachPage() {
                       Hợp Lệ
                     </span>
                     <div className="text-2xl font-black text-emerald-600 mt-0.5 tabular-nums">
-                      {metrics.validRepCount}
+                      {displayedValidRepCount}
                     </div>
                   </div>
                   <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200 text-center">
@@ -706,9 +986,9 @@ export default function AiCoachPage() {
                       Điểm Form
                     </span>
                     <div
-                      className={`text-2xl font-black mt-0.5 tabular-nums ${scoreColour(metrics.score)}`}
+                      className={`text-2xl font-black mt-0.5 tabular-nums ${scoreColour(displayedScore)}`}
                     >
-                      {metrics.score}%
+                      {displayedScore}%
                     </div>
                   </div>
                 </div>
@@ -717,8 +997,8 @@ export default function AiCoachPage() {
                 <div className="mt-3">
                   <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
                     <div
-                      className={`h-full rounded-full transition-all duration-500 ${scoreBgColour(metrics.score)}`}
-                      style={{ width: `${metrics.score}%` }}
+                      className={`h-full rounded-full transition-all duration-500 ${scoreBgColour(displayedScore)}`}
+                      style={{ width: `${displayedScore}%` }}
                     />
                   </div>
                 </div>
@@ -761,28 +1041,28 @@ export default function AiCoachPage() {
               </div>
 
               {/* Rep History Log */}
-              {repLogs.length > 0 && (
+              {displayedRepLogs.length > 0 && (
                 <div className="bg-white p-4 rounded-xl border border-slate-200">
                   <div className="flex items-center justify-between mb-3">
                     <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wide">
-                      Lịch sử reps ({repLogs.length})
+                      Lịch sử reps ({displayedRepLogs.length})
                     </h3>
                     <div className="flex items-center gap-2 text-[10px] font-semibold text-slate-500">
                       <span className="text-emerald-600">
-                        {repLogs.filter((r) => r.status === 'GOOD_REP').length} Good
+                        {displayedRepLogs.filter((r) => r.status === 'GOOD_REP').length} Good
                       </span>
                       <span>•</span>
                       <span className="text-amber-600">
-                        {repLogs.filter((r) => r.status === 'BAD_FORM').length} Bad Form
+                        {displayedRepLogs.filter((r) => r.status === 'BAD_FORM').length} Bad Form
                       </span>
                       <span>•</span>
                       <span className="text-rose-600">
-                        {repLogs.filter((r) => r.status === 'NO_REP').length} No Rep
+                        {displayedRepLogs.filter((r) => r.status === 'NO_REP').length} No Rep
                       </span>
                     </div>
                   </div>
                   <div className="space-y-2 max-h-56 overflow-y-auto">
-                    {repLogs.map((rep) => (
+                    {displayedRepLogs.map((rep) => (
                       <div
                         key={rep.repNumber}
                         className="p-2 rounded-lg bg-slate-50 border border-slate-100 space-y-1 text-xs"

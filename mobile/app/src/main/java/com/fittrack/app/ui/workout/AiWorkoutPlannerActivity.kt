@@ -778,10 +778,53 @@ class AiWorkoutPlannerActivity : BaseActivity() {
             }
         }
 
-        // Render each day in its own clear rounded card
+        // Render medical safety disclaimer (User Planner)
         val density = resources.displayMetrics.density
         val pad = (14 * density).toInt()
         val gap = (10 * density).toInt()
+
+        val rawDisclaimer = jsonObj?.get("medical_disclaimer")
+            ?.takeIf { !it.isJsonNull }
+            ?.asString
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val fallbackDisclaimer = if (rawDisclaimer == null && selectedInjuries.isNotEmpty()) {
+            val injuryLabels = selectedInjuries.map { key ->
+                when (key) {
+                    "knee", "knee_pain" -> "khớp gối"
+                    "lower_back", "lower_back_pain" -> "cột sống thắt lưng"
+                    "shoulder", "shoulder_pain" -> "khớp vai"
+                    else -> key
+                }
+            }.distinct().joinToString(", ")
+            "Lưu ý an toàn y tế: Hệ thống chỉ thực hiện lọc loại trừ các bài tập tạo áp lực lên vùng đã khai báo ($injuryLabels), KHÔNG chẩn đoán hay kê bài tập phục hồi chức năng. Vui lòng tham khảo ý kiến bác sĩ hoặc chuyên gia vật lý trị liệu nếu xuất hiện cơn đau."
+        } else {
+            rawDisclaimer
+        }
+
+        if (!fallbackDisclaimer.isNullOrBlank()) {
+            val disclaimerBg = android.graphics.drawable.GradientDrawable().apply {
+                setColor(android.graphics.Color.parseColor("#FFFBEB"))
+                setStroke((1 * density).toInt().coerceAtLeast(1), android.graphics.Color.parseColor("#FDE68A"))
+                cornerRadius = 10f * density
+            }
+            val tvDisclaimer = TextView(this).apply {
+                text = "⚠ $fallbackDisclaimer"
+                textSize = 11.5f
+                setTextColor(android.graphics.Color.parseColor("#92400E"))
+                background = disclaimerBg
+                val hPad = (12 * density).toInt()
+                val vPad = (10 * density).toInt()
+                setPadding(hPad, vPad, hPad, vPad)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (8 * density).toInt() }
+            }
+            binding.llGeneratedSessionsContainer.addView(tvDisclaimer)
+        }
+
+        // Render each day in its own clear rounded card
 
         allDays.forEach { dayKey ->
             val dayName = dayNames[dayKey] ?: dayKey

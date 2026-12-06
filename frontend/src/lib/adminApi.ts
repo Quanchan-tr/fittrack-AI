@@ -482,7 +482,15 @@ export interface AdminAiPlannerAttempt {
   prompt_tokens: number | null;
   completion_tokens: number | null;
   judge_model: string | null;
-  judge_score_json: Record<string, { score: number; rationale: string; rules_applied?: string[] }> | null;
+  judge_score_json: Record<
+    string,
+    {
+      score: number;
+      rationale: string;
+      rules_applied?: string[];
+      rule_checks?: Array<{ rule: string; status: 'pass' | 'partial' | 'fail'; note?: string }>;
+    }
+  > | null;
   judge_rationale: string | null;
   failed_reasons: string[];
   recovery_warnings: string[];

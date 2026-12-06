@@ -214,6 +214,7 @@ def process_video_task(
         status="completed",
         rep_count=feedback_result.rep_count,
         score=feedback_result.score,
+        video_duration_sec=round(video_meta.duration_sec, 2),
         feedback_json=feedback_result,
         worker_version=config.version,
     )

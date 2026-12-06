@@ -88,5 +88,6 @@ class WorkerTaskResult(BaseModel):
     status: str = "completed"  # 'completed' or 'failed'
     rep_count: int = 0
     score: float = 0.0
+    video_duration_sec: Optional[float] = None
     feedback_json: PoseFeedbackResponse
     worker_version: str = "2.0.0"

@@ -616,6 +616,20 @@ export const AiWorkoutPlannerWizard: React.FC = () => {
                 );
               })}
             </div>
+            {selectedInjuries.length > 0 && (
+              <div className="mt-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 flex items-start gap-2 text-xs text-amber-900">
+                <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  Lưu ý an toàn y tế: Hệ thống chỉ lọc loại trừ các bài tập tạo áp lực lên vùng{' '}
+                  <strong>
+                    {selectedInjuries
+                      .map((k) => ({ knee: 'khớp gối', lower_back: 'cột sống thắt lưng', shoulder: 'khớp vai' }[k] || k))
+                      .join(', ')}
+                  </strong>
+                  , KHÔNG chẩn đoán hay kê bài tập phục hồi chức năng. Vui lòng tham khảo ý kiến bác sĩ hoặc chuyên gia vật lý trị liệu nếu xuất hiện cơn đau.
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -715,10 +729,15 @@ export const AiWorkoutPlannerWizard: React.FC = () => {
           </div>
 
           {/* Medical Safety Disclosure Banner */}
-          {generatedPlan.medical_disclaimer && (
-            <div className="bg-rose-50 border border-rose-200 px-4 py-3 rounded-xl flex items-start gap-2.5 text-xs text-rose-800">
-              <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-              <span>{generatedPlan.medical_disclaimer}</span>
+          {(generatedPlan.medical_disclaimer || selectedInjuries.length > 0) && (
+            <div className="bg-amber-50 border border-amber-200 px-4 py-3 rounded-xl flex items-start gap-2.5 text-xs text-amber-900">
+              <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                {generatedPlan.medical_disclaimer ||
+                  `Lưu ý an toàn y tế: Hệ thống chỉ thực hiện lọc loại trừ các bài tập tạo áp lực lên vùng đã khai báo (${selectedInjuries
+                    .map((k) => ({ knee: 'khớp gối', lower_back: 'cột sống thắt lưng', shoulder: 'khớp vai' }[k] || k))
+                    .join(', ')}), KHÔNG chẩn đoán hay kê bài tập phục hồi chức năng. Vui lòng tham khảo ý kiến bác sĩ hoặc chuyên gia vật lý trị liệu nếu xuất hiện cơn đau.`}
+              </span>
             </div>
           )}
 
