@@ -153,6 +153,7 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
   const emaRef = useRef<EmaAngles>(createEmaAngles());
   const lastFrameTimeRef = useRef<number>(0);
   const lastVideoTimestampRef = useRef<number>(0);
+  const videoTsOffsetRef = useRef<number>(0);
   const lastVideoWsTimeRef = useRef<number>(-1);
   const sessionStartTimeRef = useRef<number>(0);
   const fpsRef = useRef<number>(0);
@@ -343,20 +344,6 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
       if (dt > 0) fpsRef.current = Math.round(1000 / dt);
       lastFrameTimeRef.current = timestamp;
 
-      // MediaPipe VIDEO mode requires strictly monotonically increasing timestamps across landmarker calls
-      const videoTimeSec = isVideoFileRef.current ? (video.currentTime || 0) : 0;
-      const frameTimeMs = isVideoFileRef.current ? Math.round(videoTimeSec * 1000) : Math.round(timestamp);
-      const safeTimestamp = Math.max(frameTimeMs, lastVideoTimestampRef.current + 1);
-      lastVideoTimestampRef.current = safeTimestamp;
-
-      let result: PoseLandmarkerResult;
-      try {
-        result = landmarker.detectForVideo(video, safeTimestamp);
-      } catch (detectErr) {
-        console.warn('[usePoseDetection] detectForVideo skipped frame:', detectErr);
-        animFrameRef.current = requestAnimationFrame(processFrame);
-        return;
-      }
       const ctx = canvas.getContext('2d');
       if (!ctx) {
         animFrameRef.current = requestAnimationFrame(processFrame);
@@ -372,6 +359,23 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       }
       ctx.restore();
+
+      // MediaPipe VIDEO mode requires strictly monotonically increasing timestamps across landmarker calls
+      // throughout the entire lifetime of the PoseLandmarker instance (never reset to 0 between runs).
+      const videoTimeSec = isVideoFileRef.current ? (video.currentTime || 0) : 0;
+      const videoTimeMs = Math.round(videoTimeSec * 1000);
+      const desiredMpTs = isVideoFileRef.current ? videoTsOffsetRef.current + videoTimeMs : Math.round(timestamp);
+      const safeTimestamp = Math.max(desiredMpTs, lastVideoTimestampRef.current + 1);
+      lastVideoTimestampRef.current = safeTimestamp;
+
+      let result: PoseLandmarkerResult;
+      try {
+        result = landmarker.detectForVideo(video, safeTimestamp);
+      } catch (detectErr) {
+        console.warn('[usePoseDetection] detectForVideo skipped frame:', detectErr);
+        animFrameRef.current = requestAnimationFrame(processFrame);
+        return;
+      }
 
       const lms = (result.landmarks?.[0] ?? null) as NormalisedLandmark[] | null;
       const worldLms = (result.worldLandmarks?.[0] ?? null) as NormalisedLandmark[] | null;
@@ -409,7 +413,7 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
       if (sessionStartTimeRef.current === 0) {
         sessionStartTimeRef.current = nowMs;
       }
-      const evalNowMs = isVideoFileRef.current ? safeTimestamp : nowMs;
+      const evalNowMs = isVideoFileRef.current ? videoTimeMs : nowMs;
       const timestampSec = isVideoFileRef.current
         ? Number(videoTimeSec.toFixed(2))
         : Number(((nowMs - sessionStartTimeRef.current) / 1000).toFixed(2));
@@ -516,6 +520,7 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
 
   const start = useCallback(async (videoFile?: File) => {
     setError(null);
+    cancelAnimationFrame(animFrameRef.current);
     if (!landmarkerRef.current) await loadModel();
     if (!landmarkerRef.current) return;
 
@@ -568,7 +573,8 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
     repStateRef.current = createRepState();
     emaRef.current = createEmaAngles();
     sessionStartTimeRef.current = performance.now();
-    lastVideoTimestampRef.current = 0;
+    // Advance MediaPipe offset strictly beyond all previous runs while keeping rule timeline at 0ms.
+    videoTsOffsetRef.current = lastVideoTimestampRef.current + 1000;
     lastVideoWsTimeRef.current = -1;
     lastWsSendRef.current = 0;
     setMetrics(createInitialMetrics());
@@ -587,7 +593,7 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
     repStateRef.current = createRepState();
     emaRef.current = createEmaAngles();
     sessionStartTimeRef.current = performance.now();
-    lastVideoTimestampRef.current = 0;
+    videoTsOffsetRef.current = lastVideoTimestampRef.current + 1000;
     lastVideoWsTimeRef.current = -1;
     setMetrics(createInitialMetrics());
   }, []);
