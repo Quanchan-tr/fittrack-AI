@@ -155,6 +155,8 @@ export interface PoseMetrics {
   fps: number;
   isFrameValid: boolean;
   visibilityWarning: VisibilityWarning | null;
+  holdSeconds: number;
+  goodHoldSeconds: number;
 }
 
 export interface EmaAngles {
@@ -186,6 +188,9 @@ export interface RepEngineState {
   totalBodyFrames: number;
   repStartTime: number;
   lastRepTime: number;
+  holdSeconds: number;
+  goodHoldSeconds: number;
+  lastHoldEvalMs: number;
 }
 
 export interface PoseRuleMeta {
@@ -261,6 +266,8 @@ export function createInitialMetrics(): PoseMetrics {
     fps: 0,
     isFrameValid: false,
     visibilityWarning: null,
+    holdSeconds: 0,
+    goodHoldSeconds: 0,
   };
 }
 
@@ -291,6 +298,9 @@ export function createRepState(): RepEngineState {
     totalBodyFrames: 0,
     repStartTime: 0,
     lastRepTime: 0,
+    holdSeconds: 0,
+    goodHoldSeconds: 0,
+    lastHoldEvalMs: 0,
   };
 }
 
@@ -858,7 +868,7 @@ export function processPlankFrame(
   lms: NormalisedLandmark[],
   state: RepEngineState,
   prevEma: EmaAngles,
-  _nowMs: number,
+  nowMs: number,
   _onRep: (s: RepEngineState, status: RepStatus, isRepValid: boolean) => void,
 ): { state: RepEngineState; ema: EmaAngles } {
   const s = { ...state };
@@ -920,6 +930,15 @@ export function processPlankFrame(
   }
 
   s.issues = issues;
+
+  if (s.lastHoldEvalMs > 0) {
+    const dtSec = Math.min(0.5, Math.max(0, (nowMs - s.lastHoldEvalMs) / 1000));
+    s.holdSeconds += dtSec;
+    if (issues.length === 0) {
+      s.goodHoldSeconds += dtSec;
+    }
+  }
+  s.lastHoldEvalMs = nowMs;
 
   if (s.totalBodyFrames > 0) {
     const badRatio = s.badBodyFrames / s.totalBodyFrames;

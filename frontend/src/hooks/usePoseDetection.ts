@@ -215,6 +215,12 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
           if (typeof data.score === 'number') {
             s.score = Math.round(data.score);
           }
+          if (typeof data.hold_sec === 'number') {
+            s.holdSeconds = data.hold_sec;
+          }
+          if (typeof data.good_hold_sec === 'number') {
+            s.goodHoldSeconds = data.good_hold_sec;
+          }
           s.isInRep = data.state === 'ACTIVE' || data.state === 'DESCENDING' || data.state === 'ASCENDING' || data.state === 'BOTTOM' || data.state === 'HOLD';
 
           const repEvent = data.rep_event;
@@ -263,6 +269,8 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
             isInRep: s.isInRep,
             currentRepScore: s.currentRepScore,
             issues: s.issues,
+            holdSeconds: s.holdSeconds,
+            goodHoldSeconds: s.goodHoldSeconds,
           }));
         } catch {
           // Ignore malformed WS message
@@ -477,6 +485,8 @@ export function usePoseDetection({ exercise, onRepCompleted, onVideoEnded }: Use
         fps: fpsRef.current,
         isFrameValid: true,
         visibilityWarning: null,
+        holdSeconds: ns.holdSeconds,
+        goodHoldSeconds: ns.goodHoldSeconds,
       });
 
       animFrameRef.current = requestAnimationFrame(processFrame);

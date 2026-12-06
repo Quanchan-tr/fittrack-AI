@@ -48,6 +48,13 @@ class RealtimePoseEvaluator:
         self._series: Dict[str, List[float]] = {}
         self._t0 = 0.0
         self._ctx: Dict[str, Any] = {}
+        self._mc_legs: Dict[int, Dict[str, Any]] = {
+            0: {"active": False, "effort": 0.0, "peak": 0.0, "t0": 0.0, "last_end": -999.0, "series": {}},
+            1: {"active": False, "effort": 0.0, "peak": 0.0, "t0": 0.0, "last_end": -999.0, "series": {}},
+        }
+        self._hold_sec = 0.0
+        self._good_hold_sec = 0.0
+        self._last_hold_ts: Optional[float] = None
 
     def _session_score(self, default: float = 100.0) -> float:
         if not self._rep_scores:
@@ -114,11 +121,13 @@ class RealtimePoseEvaluator:
         if self.exercise_type == "pushup":
             return self._evaluate_pushup(lm, event_ts)
         if self.exercise_type == "plank":
-            return self._evaluate_plank(lm)
+            return self._evaluate_plank(lm, now)
         if self.exercise_type == "wall_sit":
-            return self._evaluate_wall_sit(lm)
+            return self._evaluate_wall_sit(lm, now)
         if self.exercise_type == "squat":
             return self._evaluate_squat(lm, event_ts)
+        if self.exercise_type == "mountain_climber":
+            return self._evaluate_mountain_climber(lm, now, event_ts)
         rule = EXERCISE_RULES[self.exercise_type]
         if isinstance(rule, RepBasedRule):
             return self._evaluate_rep_rule(lm, rule, now, event_ts)
@@ -187,25 +196,119 @@ class RealtimePoseEvaluator:
             "rep_event": rep_event,
         }
 
-    def _evaluate_wall_sit(self, lm: Dict[str, Any]) -> Dict[str, Any]:
+    def _evaluate_mountain_climber(
+        self, lm: Dict[str, Any], now: float, event_ts: float
+    ) -> Dict[str, Any]:
+        rule = EXERCISE_RULES["mountain_climber"]
+        keypoint_ids = getattr(rule, "REQUIRED_LANDMARKS", [])
+        m = rule.measure(lm)
+        if m is None:
+            return {
+                "pose_detected": True,
+                "rep_count": self.rep_count,
+                "good_rep_count": self.good_rep_count,
+                "score": self._session_score(),
+                "angle": 0.0,
+                "state": self.state,
+                "status": None,
+                "feedback": rule.VIS_MSG,
+                "keypoints": self._extract_keypoints(lm, list(keypoint_ids)),
+                "rep_event": None,
+            }
+
+        status_event = None
+        rep_event: Optional[Dict[str, Any]] = None
+
+        for leg_idx in (0, 1):
+            eff_key = f"effort_{leg_idx}"
+            if eff_key not in m:
+                continue
+            tr = self._mc_legs[leg_idx]
+            tr["effort"] = rule.ALPHA * m[eff_key] + (1.0 - rule.ALPHA) * tr["effort"]
+            leg_eff = tr["effort"]
+
+            if not tr["active"] and leg_eff >= rule.START and (now - tr["last_end"]) >= rule.COOLDOWN_SEC:
+                tr["active"], tr["series"], tr["peak"], tr["t0"] = True, {}, leg_eff, now
+
+            if tr["active"]:
+                tr["peak"] = max(tr["peak"], leg_eff)
+                s = tr["series"]
+                s.setdefault("effort", []).append(leg_eff)
+                s.setdefault("leg", []).append(float(leg_idx))
+                s.setdefault("two_legs", []).append(m["two_legs"])
+                for k in ("hip_dev", "wrist_off"):
+                    if k in m:
+                        s.setdefault(k, []).append(m[k])
+
+                if leg_eff <= rule.END:
+                    tr["active"] = False
+                    dur = now - tr["t0"]
+                    if dur >= rule.MIN_REP_SEC:
+                        fps = len(s["effort"]) / max(dur, 1e-3)
+                        issues, rep_score, st, is_valid = rule.grade_rep(tr["peak"], s, fps, self._ctx)
+                        self.rep_count += 1
+                        self._rep_scores.append(rep_score)
+                        tr["last_end"] = now
+                        if st == RepStatus.GOOD_REP:
+                            self.good_rep_count += 1
+                            status_event, self.feedback = "GOOD_REP", "Rep chuẩn! Tiếp tục"
+                        else:
+                            status_event = st.value
+                            self.feedback = issues[0].message if issues else "Chưa đạt form"
+                        rep_event = self._build_rep_event(
+                            self.rep_count, rep_score, st.value, is_valid, event_ts, issues
+                        )
+
+        any_active = self._mc_legs[0]["active"] or self._mc_legs[1]["active"]
+        self.state = "ACTIVE" if any_active else "READY"
+        if not status_event:
+            self.feedback = "Đang kéo gối..." if any_active else "Bắt đầu động tác"
+
+        return {
+            "pose_detected": True,
+            "rep_count": self.rep_count,
+            "good_rep_count": self.good_rep_count,
+            "score": self._session_score(),
+            "angle": round(m["angle"], 1),
+            "state": self.state,
+            "status": status_event,
+            "feedback": self.feedback,
+            "keypoints": self._extract_keypoints(lm, list(keypoint_ids)),
+            "rep_event": rep_event,
+        }
+
+    def _accumulate_hold(self, now: float, is_good: bool) -> None:
+        if self._last_hold_ts is not None:
+            dt = min(0.5, max(0.0, now - self._last_hold_ts))
+            self._hold_sec += dt
+            if is_good:
+                self._good_hold_sec += dt
+        self._last_hold_ts = now
+
+    def _evaluate_wall_sit(self, lm: Dict[str, Any], now: float) -> Dict[str, Any]:
         keypoint_ids = getattr(WALL_SIT, "REQUIRED_LANDMARKS", getattr(WALL_SIT, "KEYPOINTS", []))
         m = WALL_SIT.measure(lm)
         keypoints = self._extract_keypoints(lm, list(keypoint_ids))
         if m is None:
             return {
                 "pose_detected": True, "rep_count": self.rep_count, "good_rep_count": self.good_rep_count,
+                "hold_sec": round(self._hold_sec, 1), "good_hold_sec": round(self._good_hold_sec, 1),
                 "score": 100.0, "angle": 0.0, "state": "HOLD",
                 "status": None, "feedback": "Cần thấy rõ hông, gối và cổ chân", "keypoints": keypoints,
                 "rep_event": None,
             }
         knee = self._update_ema(m["knee"])
         flags = WALL_SIT.flags(m)
-        hold_score = 65.0 if flags else 100.0
+        is_good = len(flags) == 0
+        self._accumulate_hold(now, is_good)
+        hold_score = 100.0 if is_good else 65.0
         self.feedback = WALL_SIT.FLAGS[flags[0]][1] if flags else "Tư thế wall sit chuẩn! Giữ vững"
         return {
             "pose_detected": True,
             "rep_count": self.rep_count,
             "good_rep_count": self.good_rep_count,
+            "hold_sec": round(self._hold_sec, 1),
+            "good_hold_sec": round(self._good_hold_sec, 1),
             "score": hold_score,
             "angle": round(knee, 1),
             "state": "HOLD",
@@ -418,7 +521,7 @@ class RealtimePoseEvaluator:
             "rep_event": rep_event,
         }
 
-    def _evaluate_plank(self, lm: Dict[str, Any]) -> Dict[str, Any]:
+    def _evaluate_plank(self, lm: Dict[str, Any], now: float) -> Dict[str, Any]:
         # Body alignment: shoulder - hip - ankle
         has_left = "11" in lm and "23" in lm and "27" in lm
         has_right = "12" in lm and "24" in lm and "28" in lm
@@ -428,6 +531,8 @@ class RealtimePoseEvaluator:
                 "pose_detected": True,
                 "rep_count": self.rep_count,
                 "good_rep_count": self.good_rep_count,
+                "hold_sec": round(self._hold_sec, 1),
+                "good_hold_sec": round(self._good_hold_sec, 1),
                 "score": 100.0,
                 "angle": 180.0,
                 "state": "HOLD",
@@ -446,6 +551,7 @@ class RealtimePoseEvaluator:
         align = self._update_ema(raw_align)
 
         is_aligned = 160.0 <= align <= 200.0
+        self._accumulate_hold(now, is_aligned)
         if align < 160.0:
             self.feedback = "Hông bị võng, siết cơ bụng!"
         elif align > 200.0:
@@ -457,6 +563,8 @@ class RealtimePoseEvaluator:
             "pose_detected": True,
             "rep_count": self.rep_count,
             "good_rep_count": self.good_rep_count,
+            "hold_sec": round(self._hold_sec, 1),
+            "good_hold_sec": round(self._good_hold_sec, 1),
             "score": 100.0 if is_aligned else 65.0,
             "angle": round(align, 1),
             "state": "HOLD",

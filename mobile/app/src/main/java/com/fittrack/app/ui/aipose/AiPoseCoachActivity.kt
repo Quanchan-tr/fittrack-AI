@@ -115,15 +115,25 @@ class AiPoseCoachActivity : BaseActivity() {
 
     private suspend fun resolveSupportedPoseExercises() {
         try {
-            val res = withContext(Dispatchers.IO) {
-                ApiClient.getService(this@AiPoseCoachActivity).getExercises(
-                    perPage = 100,
-                    hasPoseCheck = true
-                )
+            val api = ApiClient.getService(this@AiPoseCoachActivity)
+            val initialItems = withContext(Dispatchers.IO) {
+                val res = api.getExercises(perPage = 500, hasPoseCheck = true)
+                if (res.isSuccessful) res.body()?.data.orEmpty() else emptyList()
             }
-            if (res.isSuccessful) {
-                val items = res.body()?.data.orEmpty()
-                val mapped = PoseExerciseCatalog.mapExercises(items)
+            var mapped = PoseExerciseCatalog.mapExercises(initialItems)
+
+            // Fallback to full catalog if DB migration hasn't tagged all 13 pose rules yet
+            if (mapped.size < PoseExerciseCatalog.ALL.size) {
+                val fullItems = withContext(Dispatchers.IO) {
+                    val res = api.getExercises(perPage = 2000)
+                    if (res.isSuccessful) res.body()?.data.orEmpty() else emptyList()
+                }
+                if (fullItems.isNotEmpty()) {
+                    mapped = PoseExerciseCatalog.mapExercises(initialItems + fullItems)
+                }
+            }
+
+            if (mapped.isNotEmpty()) {
                 poseExerciseDetails.putAll(mapped)
                 poseExerciseIds.putAll(mapped.mapValues { it.value.id })
                 renderSelectedExerciseGuide()
@@ -379,8 +389,10 @@ class AiPoseCoachActivity : BaseActivity() {
             val muscle = detail?.targetMuscle?.takeIf { it.isNotBlank() }
                 ?: detail?.bodyPart?.takeIf { it.isNotBlank() }
                 ?: detail?.muscleGroup?.takeIf { it.isNotBlank() }
-            if (muscle != null) add("Nhóm cơ: $muscle")
-            detail?.equipment?.takeIf { it.isNotBlank() }?.let { add("Dụng cụ: $it") }
+                ?: option.defaultMuscle
+            add("Nhóm cơ: $muscle")
+            val equip = detail?.equipment?.takeIf { it.isNotBlank() } ?: option.defaultEquipment
+            add("Dụng cụ: $equip")
             detail?.difficulty?.takeIf { it.isNotBlank() }?.let { add("Độ khó: $it") }
         }
         if (badges.isEmpty()) {
@@ -422,6 +434,7 @@ class AiPoseCoachActivity : BaseActivity() {
         val steps = detail?.instructions.orEmpty()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
+            .ifEmpty { option.defaultSteps }
             .take(5)
         if (steps.isEmpty()) {
             binding.tvPoseGuideStepsTitle.visibility = View.GONE

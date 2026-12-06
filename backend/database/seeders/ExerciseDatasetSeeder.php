@@ -188,9 +188,9 @@ class ExerciseDatasetSeeder extends Seeder
         }
 
         $patterns = [
-            'wall_sit' => ['wall sit', 'wall-sit'],
+            'wall_sit' => ['wall sit', 'wall-sit', 'march sit (wall)'],
             'glute_bridge' => ['glute bridge', 'hip thrust'],
-            'jumping_jack' => ['jumping jack'],
+            'jumping_jack' => ['jumping jack', 'jack jump'],
             'mountain_climber' => ['mountain climber'],
             'lunge' => ['lunge'],
             'bicep_curl' => ['bicep curl', 'hammer curl', 'barbell curl', 'dumbbell curl', 'preacher curl', 'concentration curl'],

@@ -506,6 +506,8 @@ class MountainClimberRule(RepBasedRule):
             "leg": float(drive),
             "two_legs": 1.0 if len(hip_ang) == 2 else 0.0,
         }
+        for leg_idx, ang in hip_ang.items():
+            m[f"effort_{leg_idx}"] = max(0.0, (170.0 - ang) / 80.0)
 
         back = max(hip_ang, key=hip_ang.get)
         ak, hk = ("27" if back == 0 else "28"), ("23" if back == 0 else "24")
@@ -579,6 +581,98 @@ class MountainClimberRule(RepBasedRule):
                 ))
 
         return out
+
+    def process_landmarks_sequence(
+        self, frames_landmarks: List[Dict[str, Any]], fps: float
+    ) -> PoseFeedbackResponse:
+        """Track left (0) and right (1) legs independently so continuous alternating climbs count cleanly."""
+        fps = max(fps, 1.0)
+        min_frames = max(3, int(fps * self.MIN_REP_SEC))
+        cooldown = int(fps * self.COOLDOWN_SEC)
+
+        reps: List[RepFeedback] = []
+        warnings: List[VisibilityWarning] = []
+        detected_views: List[str] = []
+        ctx: Dict[str, Any] = {}
+        missing = 0
+
+        trackers: Dict[int, Dict[str, Any]] = {
+            0: {"active": False, "e": 0.0, "peak": 0.0, "start": 0, "last_end": -cooldown, "series": {}},
+            1: {"active": False, "e": 0.0, "peak": 0.0, "start": 0, "last_end": -cooldown, "series": {}},
+        }
+
+        for i, lm in enumerate(frames_landmarks):
+            ts = round(i / fps, 2)
+            if not lm:
+                missing += 1
+                if missing == MAX_CONSECUTIVE_MISSING:
+                    warnings.append(VisibilityWarning(
+                        warning_code="POSE_NOT_DETECTED",
+                        message="Không phát hiện được tư thế. Hãy đảm bảo toàn bộ cơ thể nằm trong khung hình camera.",
+                        affected_landmarks=self.REQUIRED_LANDMARKS,
+                        frame_index=i,
+                        timestamp_sec=ts,
+                    ))
+                continue
+
+            m = self.measure(lm)
+            if m is None:
+                missing += 1
+                if missing == MAX_CONSECUTIVE_MISSING:
+                    warnings.append(VisibilityWarning(
+                        warning_code="INCOMPLETE_BODY_VISIBLE",
+                        message=self.VIS_MSG,
+                        affected_landmarks=self.REQUIRED_LANDMARKS,
+                        frame_index=i,
+                        timestamp_sec=ts,
+                    ))
+                continue
+            missing = 0
+            detected_views.append(detect_camera_view(lm))
+
+            for leg_idx in (0, 1):
+                eff_key = f"effort_{leg_idx}"
+                if eff_key not in m:
+                    continue
+                tr = trackers[leg_idx]
+                tr["e"] = self.ALPHA * m[eff_key] + (1.0 - self.ALPHA) * tr["e"]
+                leg_eff = tr["e"]
+
+                if not tr["active"] and leg_eff >= self.START and i - tr["last_end"] >= cooldown:
+                    tr["active"], tr["start"], tr["peak"], tr["series"] = True, i, leg_eff, {}
+
+                if tr["active"]:
+                    tr["peak"] = max(tr["peak"], leg_eff)
+                    s = tr["series"]
+                    s.setdefault("effort", []).append(leg_eff)
+                    s.setdefault("leg", []).append(float(leg_idx))
+                    s.setdefault("two_legs", []).append(m["two_legs"])
+                    for k in ("hip_dev", "wrist_off"):
+                        if k in m:
+                            s.setdefault(k, []).append(m[k])
+
+                    if leg_eff <= self.END:
+                        tr["active"] = False
+                        if i - tr["start"] >= min_frames:
+                            issues, score, status, valid = self.grade_rep(tr["peak"], s, fps, ctx)
+                            reps.append(RepFeedback(
+                                rep_number=len(reps) + 1,
+                                score=score,
+                                status=status,
+                                is_rep_valid=valid,
+                                timestamp_sec=ts,
+                                issues=issues,
+                                breathing_cue=BreathingCue(phase=self.BREATH[0], instruction=self.BREATH[1]),
+                            ))
+                            tr["last_end"] = i
+
+        dominant_view = (
+            Counter(detected_views).most_common(1)[0][0]
+            if detected_views else "UNKNOWN"
+        )
+        return self.build_rep_response(
+            reps, warnings, len(frames_landmarks), self.NAME, camera_view=dominant_view
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { AiWorkoutPlannerWizard } from '@/components/ai/AiWorkoutPlannerWizard';
+import exerciseDataset from '@/data/exerciseDataset.json';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -54,7 +55,7 @@ interface PoseExerciseDetail {
   gif_url?: string | null;
   thumbnail_url?: string | null;
   description?: string | null;
-  instructions?: string[] | string | null;
+  instructions?: string[] | string | { vi?: string | string[]; en?: string | string[] } | null;
   target_muscle?: string | null;
   body_part?: string | null;
   muscle_group?: string | null;
@@ -75,11 +76,25 @@ interface ServerUploadSessionResult {
 
 function extractInstructionSteps(detail?: PoseExerciseDetail | null): string[] {
   if (!detail) return [];
-  if (Array.isArray(detail.instructions)) {
-    return detail.instructions.map((s) => String(s).trim()).filter(Boolean).slice(0, 5);
+  const inst = detail.instructions;
+  if (Array.isArray(inst)) {
+    return inst.map((s) => String(s).trim()).filter(Boolean).slice(0, 5);
   }
-  const raw = typeof detail.instructions === 'string' && detail.instructions.trim()
-    ? detail.instructions
+  if (inst && typeof inst === 'object') {
+    const localized = inst.vi ?? inst.en;
+    if (Array.isArray(localized)) {
+      return localized.map((s) => String(s).trim()).filter(Boolean).slice(0, 5);
+    }
+    if (typeof localized === 'string' && localized.trim()) {
+      return localized
+        .split(/\.\s+|\r?\n+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 4)
+        .slice(0, 5);
+    }
+  }
+  const raw = typeof inst === 'string' && inst.trim()
+    ? inst
     : detail.description || '';
   return raw
     .split(/\.\s+|\r?\n+/)
@@ -88,12 +103,85 @@ function extractInstructionSteps(detail?: PoseExerciseDetail | null): string[] {
     .slice(0, 5);
 }
 
-function hasExerciseRichInfo(ex: PoseExerciseDetail): boolean {
-  const hasInst = Array.isArray(ex.instructions)
-    ? ex.instructions.length > 0
-    : Boolean(ex.instructions && ex.instructions.trim());
-  return Boolean(ex.gif_url || ex.thumbnail_url || hasInst || ex.description);
+const EXOTIC_MODIFIERS = [
+  'band', 'bosu', 'archer', 'one arm', 'single arm', 'single leg',
+  'swiss ball', 'stability ball', 'cable', 'smith', 'kettlebell', 'suspended',
+  'weighted', 'decline', 'cross body',
+];
+
+function scoreExerciseCandidate(key: ExerciseType, ex: PoseExerciseDetail): number {
+  let score = 0;
+  if (ex.gif_url || ex.thumbnail_url) score += 100;
+  if (extractInstructionSteps(ex).length > 0) score += 20;
+  const normalizedRule = (ex.pose_rules_key || '').toLowerCase().replace(/_v1$/, '');
+  if (normalizedRule === key) score += 15;
+
+  const name = (ex.name || '').toLowerCase().trim();
+  const eq = (ex.equipment || '').toLowerCase();
+  if (eq.includes('body weight') || eq.includes('trọng lượng cơ thể') || eq.includes('assisted')) score += 6;
+  for (const mod of EXOTIC_MODIFIERS) {
+    if (name.includes(mod)) score -= 12;
+  }
+  if (name === key.replace('_', ' ') || name === key.replace('_', '-')) score += 12;
+  score -= Math.min(20, Math.floor(name.length / 4));
+  return score;
 }
+
+const POSE_NAME_FALLBACK_PATTERNS: Array<{ key: ExerciseType; keywords: string[] }> = [
+  { key: 'wall_sit', keywords: ['wall sit', 'wall-sit', 'march sit (wall)'] },
+  { key: 'glute_bridge', keywords: ['glute bridge', 'hip thrust'] },
+  { key: 'jumping_jack', keywords: ['jumping jack', 'jack jump'] },
+  { key: 'mountain_climber', keywords: ['mountain climber'] },
+  { key: 'lunge', keywords: ['lunge'] },
+  { key: 'bicep_curl', keywords: ['bicep curl', 'hammer curl', 'barbell curl', 'dumbbell curl'] },
+  { key: 'shoulder_press', keywords: ['shoulder press', 'overhead press', 'military press'] },
+  { key: 'lateral_raise', keywords: ['lateral raise', 'side raise'] },
+  { key: 'deadlift', keywords: ['deadlift'] },
+  { key: 'situp', keywords: ['sit up', 'sit-up', 'situp', 'crunch'] },
+  { key: 'pushup', keywords: ['push up', 'push-up', 'pushup'] },
+  { key: 'plank', keywords: ['plank'] },
+  { key: 'squat', keywords: ['squat'] },
+];
+
+const SUPPORTED_POSE_KEYS = new Set<string>(POSE_EXERCISES.map((ex) => ex.id));
+
+function mapBestPoseExercises(items: PoseExerciseDetail[]): {
+  ids: Partial<Record<ExerciseType, string>>;
+  details: Partial<Record<ExerciseType, PoseExerciseDetail>>;
+} {
+  const bestScores: Partial<Record<ExerciseType, number>> = {};
+  const ids: Partial<Record<ExerciseType, string>> = {};
+  const details: Partial<Record<ExerciseType, PoseExerciseDetail>> = {};
+
+  const consider = (typedKey: ExerciseType, ex: PoseExerciseDetail) => {
+    const sc = scoreExerciseCandidate(typedKey, ex);
+    const prev = bestScores[typedKey];
+    if (prev === undefined || sc > prev) {
+      bestScores[typedKey] = sc;
+      ids[typedKey] = ex.id;
+      details[typedKey] = ex;
+    }
+  };
+
+  for (const ex of items) {
+    const key = (ex.pose_rules_key || '').toLowerCase().replace(/_v1$/, '');
+    if (SUPPORTED_POSE_KEYS.has(key)) {
+      consider(key as ExerciseType, ex);
+    }
+    const name = (ex.name || '').toLowerCase();
+    for (const pat of POSE_NAME_FALLBACK_PATTERNS) {
+      if (pat.keywords.some((kw) => name.includes(kw))) {
+        consider(pat.key, ex);
+        break;
+      }
+    }
+  }
+
+  return { ids, details };
+}
+
+const LOCAL_DATASET_POSE_DETAILS: Partial<Record<ExerciseType, PoseExerciseDetail>> =
+  mapBestPoseExercises(exerciseDataset as PoseExerciseDetail[]).details;
 
 // ─── Score colour helper ──────────────────────────────────────────────────────
 
@@ -109,29 +197,13 @@ function scoreBgColour(score: number): string {
   return 'bg-rose-500';
 }
 
-const POSE_NAME_FALLBACK_PATTERNS: Array<{ key: ExerciseType; keywords: string[] }> = [
-  { key: 'wall_sit', keywords: ['wall sit', 'wall-sit'] },
-  { key: 'glute_bridge', keywords: ['glute bridge', 'hip thrust'] },
-  { key: 'jumping_jack', keywords: ['jumping jack'] },
-  { key: 'mountain_climber', keywords: ['mountain climber'] },
-  { key: 'lunge', keywords: ['lunge'] },
-  { key: 'bicep_curl', keywords: ['bicep curl', 'hammer curl', 'barbell curl', 'dumbbell curl'] },
-  { key: 'shoulder_press', keywords: ['shoulder press', 'overhead press', 'military press'] },
-  { key: 'lateral_raise', keywords: ['lateral raise', 'side raise'] },
-  { key: 'deadlift', keywords: ['deadlift'] },
-  { key: 'situp', keywords: ['sit up', 'sit-up', 'situp', 'crunch'] },
-  { key: 'pushup', keywords: ['push up', 'push-up', 'pushup'] },
-  { key: 'plank', keywords: ['plank'] },
-  { key: 'squat', keywords: ['squat'] },
-];
-
-const SUPPORTED_POSE_KEYS = new Set<string>(POSE_EXERCISES.map((ex) => ex.id));
-
 export default function AiCoachPage() {
   const [activeTab, setActiveTab] = useState<TabType>('pose');
   const [poseExercise, setPoseExercise] = useState<ExerciseType>('squat');
   const [poseExerciseIds, setPoseExerciseIds] = useState<Partial<Record<ExerciseType, string>>>({});
-  const [poseExerciseDetails, setPoseExerciseDetails] = useState<Partial<Record<ExerciseType, PoseExerciseDetail>>>({});
+  const [poseExerciseDetails, setPoseExerciseDetails] = useState<Partial<Record<ExerciseType, PoseExerciseDetail>>>(
+    () => LOCAL_DATASET_POSE_DETAILS,
+  );
   const [isGuideOpen, setIsGuideOpen] = useState(true);
   const [guideMediaError, setGuideMediaError] = useState(false);
   const [repLogs, setRepLogs] = useState<RepLog[]>([]);
@@ -154,41 +226,59 @@ export default function AiCoachPage() {
 
   useEffect(() => {
     let cancelled = false;
-    apiRequest<{
-      data?: PoseExerciseDetail[];
-    }>('/exercises?has_pose_check=true&per_page=100')
-      .then((res) => {
-        if (cancelled || !Array.isArray(res?.data)) return;
-        const map: Partial<Record<ExerciseType, string>> = {};
-        const detailMap: Partial<Record<ExerciseType, PoseExerciseDetail>> = {};
-        const assignIfBetter = (typedKey: ExerciseType, ex: PoseExerciseDetail) => {
-          if (!map[typedKey]) {
-            map[typedKey] = ex.id;
-            detailMap[typedKey] = ex;
-          } else if (detailMap[typedKey] && !hasExerciseRichInfo(detailMap[typedKey]!) && hasExerciseRichInfo(ex)) {
-            map[typedKey] = ex.id;
-            detailMap[typedKey] = ex;
-          }
-        };
-        for (const ex of res.data) {
-          const key = (ex.pose_rules_key || '').toLowerCase().replace(/_v1$/, '');
-          if (SUPPORTED_POSE_KEYS.has(key)) {
-            assignIfBetter(key as ExerciseType, ex);
-          }
-        }
-        for (const ex of res.data) {
-          const name = (ex.name || '').toLowerCase();
-          for (const pat of POSE_NAME_FALLBACK_PATTERNS) {
-            if (pat.keywords.some((kw) => name.includes(kw))) {
-              assignIfBetter(pat.key, ex);
-              break;
+    (async () => {
+      try {
+        const res = await apiRequest<{ data?: PoseExerciseDetail[] }>(
+          '/exercises?has_pose_check=true&per_page=500',
+        );
+        if (cancelled) return;
+        const initialItems = Array.isArray(res?.data) ? res.data : [];
+        let mapped = mapBestPoseExercises(initialItems);
+
+        // Fallback when DB migration for all 13 rules hasn't tagged all rows yet:
+        // fetch full catalog so all 13 rules still resolve a real exercise_id + DB metadata.
+        if (Object.keys(mapped.ids).length < POSE_EXERCISES.length) {
+          try {
+            const fullRes = await apiRequest<{ data?: PoseExerciseDetail[] }>('/exercises?per_page=2000');
+            if (!cancelled && Array.isArray(fullRes?.data) && fullRes.data.length > 0) {
+              mapped = mapBestPoseExercises([...initialItems, ...fullRes.data]);
             }
+          } catch {
+            // Keep partial API map + local dataset details
           }
         }
-        setPoseExerciseIds(map);
-        setPoseExerciseDetails(detailMap);
-      })
-      .catch(() => {});
+
+        if (!cancelled) {
+          setPoseExerciseIds(mapped.ids);
+          setPoseExerciseDetails((prev) => {
+            const merged: Partial<Record<ExerciseType, PoseExerciseDetail>> = { ...prev };
+            for (const key of POSE_EXERCISES.map((p) => p.id)) {
+              const apiDet = mapped.details[key];
+              const localDet = prev[key];
+              if (!apiDet) continue;
+              // Merge so local GIF/description isn't overwritten by a sparse API record
+              merged[key] = {
+                ...localDet,
+                ...apiDet,
+                gif_url: apiDet.gif_url || localDet?.gif_url,
+                thumbnail_url: apiDet.thumbnail_url || localDet?.thumbnail_url,
+                description: apiDet.description || localDet?.description,
+                instructions:
+                  extractInstructionSteps(apiDet).length > 0
+                    ? apiDet.instructions
+                    : localDet?.instructions,
+                target_muscle: apiDet.target_muscle || localDet?.target_muscle,
+                body_part: apiDet.body_part || localDet?.body_part,
+                equipment: apiDet.equipment || localDet?.equipment,
+              };
+            }
+            return merged;
+          });
+        }
+      } catch {
+        // Offline / unauthenticated still displays LOCAL_DATASET_POSE_DETAILS
+      }
+    })();
     return () => {
       cancelled = true;
     };
@@ -716,18 +806,18 @@ export default function AiCoachPage() {
                   <div className="absolute top-3 left-3 flex gap-2">
                     <div className="bg-slate-900/80 backdrop-blur-sm rounded-lg px-3 py-2 border border-slate-700">
                       <div className="text-[10px] text-slate-400 font-semibold uppercase tracking-wide">
-                        Chu kỳ
+                        {selectedExerciseMeta.isHold ? 'Thời gian giữ' : 'Chu kỳ'}
                       </div>
                       <div className="text-2xl font-black text-white tabular-nums leading-none">
-                        {metrics.repCount}
+                        {selectedExerciseMeta.isHold ? `${Math.floor(metrics.holdSeconds)}s` : metrics.repCount}
                       </div>
                     </div>
                     <div className="bg-slate-900/80 backdrop-blur-sm rounded-lg px-3 py-2 border border-slate-700">
                       <div className="text-[10px] text-slate-400 font-semibold uppercase tracking-wide">
-                        Hợp lệ
+                        {selectedExerciseMeta.isHold ? 'Giữ chuẩn' : 'Hợp lệ'}
                       </div>
                       <div className="text-2xl font-black text-emerald-400 tabular-nums leading-none">
-                        {metrics.validRepCount}
+                        {selectedExerciseMeta.isHold ? `${Math.floor(metrics.goodHoldSeconds)}s` : metrics.validRepCount}
                       </div>
                     </div>
                     <div className="bg-slate-900/80 backdrop-blur-sm rounded-lg px-3 py-2 border border-slate-700">
@@ -967,18 +1057,22 @@ export default function AiCoachPage() {
                 <div className="grid grid-cols-3 gap-2">
                   <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200 text-center">
                     <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide block">
-                      Chu kỳ
+                      {selectedExerciseMeta.isHold ? 'Thời gian giữ' : 'Chu kỳ'}
                     </span>
                     <div className="text-2xl font-black text-slate-900 mt-0.5 tabular-nums">
-                      {displayedRepCount}
+                      {selectedExerciseMeta.isHold && !isUsingServerResult
+                        ? `${Math.floor(metrics.holdSeconds)}s`
+                        : displayedRepCount}
                     </div>
                   </div>
                   <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200 text-center">
                     <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wide block">
-                      Hợp Lệ
+                      {selectedExerciseMeta.isHold ? 'Giữ chuẩn' : 'Hợp Lệ'}
                     </span>
                     <div className="text-2xl font-black text-emerald-600 mt-0.5 tabular-nums">
-                      {displayedValidRepCount}
+                      {selectedExerciseMeta.isHold && !isUsingServerResult
+                        ? `${Math.floor(metrics.goodHoldSeconds)}s`
+                        : displayedValidRepCount}
                     </div>
                   </div>
                   <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200 text-center">
