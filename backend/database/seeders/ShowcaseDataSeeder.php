@@ -172,8 +172,10 @@ class ShowcaseDataSeeder extends Seeder
             'created_at' => $createdAt,
             'updated_at' => $updatedAt ?? $createdAt,
         ]);
+        $previousTimestamps = $model->timestamps;
         $model->timestamps = false;
         $model->save();
+        $model->timestamps = $previousTimestamps;
 
         return $model;
     }
@@ -1143,8 +1145,10 @@ class ShowcaseDataSeeder extends Seeder
                 $this->saveWithTimestamps($comment, $commentSeq++, $cTs);
             }
 
+            $previousPostTimestamps = $post->timestamps;
             $post->timestamps = false;
             $post->forceFill(['comments_count' => $activeCommentsCount])->save();
+            $post->timestamps = $previousPostTimestamps;
         }
 
         return $createdPosts;
