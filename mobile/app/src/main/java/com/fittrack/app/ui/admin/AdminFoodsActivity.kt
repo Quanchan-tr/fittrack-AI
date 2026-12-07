@@ -345,8 +345,11 @@ class AdminFoodsActivity : BaseActivity() {
                         btnSave.text = saveIdleText
                         Toast.makeText(
                             this@AdminFoodsActivity,
-                            "Thao tác thất bại (${res.code()})",
-                            Toast.LENGTH_SHORT
+                            com.fittrack.app.util.ApiErrorParser.extractMessage(
+                                res,
+                                "Thao tác thất bại (${res.code()})"
+                            ),
+                            Toast.LENGTH_LONG
                         ).show()
                     }
                 } catch (e: Exception) {

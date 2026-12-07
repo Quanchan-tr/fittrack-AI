@@ -103,10 +103,30 @@ function extractInstructionSteps(detail?: PoseExerciseDetail | null): string[] {
     .slice(0, 5);
 }
 
+const PREFERRED_POSE_EXERCISE_NAMES: Record<ExerciseType, string[]> = {
+  squat: ['bodyweight squat', 'air squat', 'dumbbell squat', 'barbell back squat', 'barbell full squat (side pov)'],
+  pushup: ['push-up', 'push up'],
+  plank: ['front plank', 'plank', 'weighted front plank', 'front plank with twist'],
+  lunge: ['forward lunge (male)', 'walking lunge', 'dumbbell lunge', 'barbell lunge'],
+  glute_bridge: ['low glute bridge on floor', 'glute bridge', 'barbell glute bridge'],
+  jumping_jack: ['jumping jack', 'jack jump (male)'],
+  mountain_climber: ['mountain climber'],
+  wall_sit: ['wall sit', 'wall-sit', 'march sit (wall)'],
+  bicep_curl: ['dumbbell biceps curl', 'dumbbell standing biceps curl', 'barbell curl', 'dumbbell alternate biceps curl'],
+  shoulder_press: ['dumbbell standing overhead press', 'dumbbell seated shoulder press', 'barbell seated overhead press', 'barbell standing wide military press'],
+  deadlift: ['barbell deadlift', 'dumbbell deadlift'],
+  situp: ['sit-up with arms on chest', 'sit-up v. 2', 'arms overhead full sit-up (male)'],
+  lateral_raise: ['dumbbell lateral raise'],
+};
+
 const EXOTIC_MODIFIERS = [
   'band', 'bosu', 'archer', 'one arm', 'single arm', 'single leg',
   'swiss ball', 'stability ball', 'cable', 'smith', 'kettlebell', 'suspended',
-  'weighted', 'decline', 'cross body',
+  'decline', 'cross body', 'lever', 'leverage', 'jump', 'plyo', 'clap',
+  'march', 'power point', 'concentration', 'arnold', '3/4', 'quarter', 'half',
+  'split', 'sissy', 'potty', 'curtsey', 'curtsy', 'side', 'reverse',
+  'kneeling', 'jackknife', 'jack knife', 'twisting', 'incline', 'rear',
+  'landmine', 'assisted', 'leg', 'wrist', 'stork', 'waiter',
 ];
 
 function scoreExerciseCandidate(key: ExerciseType, ex: PoseExerciseDetail): number {
@@ -118,11 +138,17 @@ function scoreExerciseCandidate(key: ExerciseType, ex: PoseExerciseDetail): numb
 
   const name = (ex.name || '').toLowerCase().trim();
   const eq = (ex.equipment || '').toLowerCase();
-  if (eq.includes('body weight') || eq.includes('trọng lượng cơ thể') || eq.includes('assisted')) score += 6;
-  for (const mod of EXOTIC_MODIFIERS) {
-    if (name.includes(mod)) score -= 12;
+  const prefIdx = (PREFERRED_POSE_EXERCISE_NAMES[key] || []).indexOf(name);
+  if (prefIdx >= 0) {
+    score += 80 - prefIdx * 10;
   }
-  if (name === key.replace('_', ' ') || name === key.replace('_', '-')) score += 12;
+  if (eq.includes('body weight') || eq.includes('trọng lượng cơ thể')) score += 4;
+  if (prefIdx < 0) {
+    for (const mod of EXOTIC_MODIFIERS) {
+      if (name.includes(mod)) score -= 14;
+    }
+  }
+  if (name === key.replace('_', ' ') || name === key.replace('_', '-')) score += 15;
   score -= Math.min(20, Math.floor(name.length / 4));
   return score;
 }
@@ -384,12 +410,8 @@ export default function AiCoachPage() {
     POSE_EXERCISES.find((ex) => ex.id === poseExercise) ?? POSE_EXERCISES[0];
   const selectedExerciseDetail = poseExerciseDetails[poseExercise];
   const selectedGuideMedia = selectedExerciseDetail?.gif_url || selectedExerciseDetail?.thumbnail_url || null;
-  const selectedGuideSteps = extractInstructionSteps(selectedExerciseDetail);
-  const selectedMuscleLabel =
-    selectedExerciseDetail?.target_muscle ||
-    selectedExerciseDetail?.body_part ||
-    selectedExerciseDetail?.muscle_group ||
-    null;
+  const selectedGuideSteps = selectedExerciseMeta.defaultSteps;
+  const selectedMuscleLabel = selectedExerciseMeta.defaultMuscle;
 
   useEffect(() => {
     if (isRunning) {
@@ -995,20 +1017,18 @@ export default function AiCoachPage() {
                     )}
 
                     <div className="space-y-1.5">
-                      <div className="text-xs font-bold text-slate-900 capitalize">
-                        {selectedExerciseDetail?.name || selectedExerciseMeta.label}
+                      <div className="text-xs font-bold text-slate-900">
+                        {selectedExerciseMeta.label}
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {selectedMuscleLabel && (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 text-[10px] font-semibold capitalize">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-orange-50 text-orange-700 border border-orange-200 text-[10px] font-semibold">
                             Nhóm cơ: {selectedMuscleLabel}
                           </span>
                         )}
-                        {selectedExerciseDetail?.equipment && (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-semibold capitalize">
-                            Dụng cụ: {selectedExerciseDetail.equipment}
-                          </span>
-                        )}
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-semibold">
+                          Dụng cụ: {selectedExerciseMeta.defaultEquipment}
+                        </span>
                         {selectedExerciseDetail?.difficulty && (
                           <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold capitalize">
                             Độ khó: {selectedExerciseDetail.difficulty}

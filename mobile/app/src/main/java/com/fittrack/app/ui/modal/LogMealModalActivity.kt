@@ -26,6 +26,7 @@ import com.fittrack.app.data.session.SessionManager
 import com.fittrack.app.databinding.ActivityModalLogMealBinding
 import com.fittrack.app.databinding.ItemModalFoodRowBinding
 import com.fittrack.app.ui.BaseActivity
+import com.fittrack.app.util.ApiErrorParser
 import com.google.android.material.button.MaterialButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,16 +38,22 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.roundToInt
 
 class LogMealModalActivity : BaseActivity() {
+
+    private data class StagedMeal(
+        val foodId: String,
+        val idempotencyKey: String,
+        val request: CreateNutritionLogRequest,
+        var synced: Boolean = false
+    )
 
     private lateinit var binding: ActivityModalLogMealBinding
     private lateinit var foodRepository: FoodRepository
     private lateinit var foodAdapter: FoodResultsAdapter
 
-    private val selectedMeals = mutableListOf<CreateNutritionLogRequest>()
-    private val selectedMealKeys = mutableMapOf<Int, String>()
-    private val syncedMealIndices = mutableSetOf<Int>()
+    private val stagedMeals = mutableListOf<StagedMeal>()
     private val selectedFoodIds = mutableSetOf<String>()
     private var lastOfflineWarningShown = false
 
@@ -82,41 +89,70 @@ class LogMealModalActivity : BaseActivity() {
         setupItemTypeTabs()
         setupCategoryChips()
         setupSearchInput()
+        updateConfirmButtonText()
 
         loadFoodResults("", currentCategory, reset = true)
+    }
+
+    private fun updateConfirmButtonText() {
+        val count = stagedMeals.size
+        binding.btnConfirmAddMeal.text = if (count > 0) {
+            "Lưu ($count) món vào thực đơn"
+        } else {
+            getString(R.string.modal_meal_btn_confirm)
+        }
+    }
+
+    private fun roundMacro(value: Double): Double {
+        return (((value * 10.0).roundToInt()) / 10.0).coerceIn(0.0, 1000.0)
     }
 
     private fun setupFoodRecycler() {
         val lm = LinearLayoutManager(this)
         foodAdapter = FoodResultsAdapter { food, isRaw ->
-            if (!selectedFoodIds.contains(food.id)) {
-                showPortionDialog(food, isRaw) { multiplier, portionDesc ->
-                    selectedFoodIds.add(food.id)
-                    val todayDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-                    val cal = (food.calories * multiplier).toInt()
-                    val p = food.protein * multiplier
-                    val c = food.carbs * multiplier
-                    val f = food.fat * multiplier
+            if (selectedFoodIds.contains(food.id)) {
+                val existing = stagedMeals.find { it.foodId == food.id }
+                if (existing != null && !existing.synced) {
+                    stagedMeals.removeAll { it.foodId == food.id }
+                    selectedFoodIds.remove(food.id)
+                    foodAdapter.notifyDataSetChanged()
+                    updateConfirmButtonText()
+                    Toast.makeText(this, "Đã bỏ chọn ${food.name}", Toast.LENGTH_SHORT).show()
+                }
+                return@FoodResultsAdapter
+            }
+            showPortionDialog(food, isRaw) { multiplier, portionDesc ->
+                selectedFoodIds.add(food.id)
+                val todayDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                val cal = (food.calories * multiplier).toInt().coerceIn(0, 10000)
+                val p = roundMacro(food.protein * multiplier)
+                val c = roundMacro(food.carbs * multiplier)
+                val f = roundMacro(food.fat * multiplier)
+                val safeFoodName = "${food.name} ($portionDesc)".take(150)
 
-                    selectedMeals.add(
-                        CreateNutritionLogRequest(
+                stagedMeals.add(
+                    StagedMeal(
+                        foodId = food.id,
+                        idempotencyKey = UUID.randomUUID().toString(),
+                        request = CreateNutritionLogRequest(
                             logDate = todayDate,
                             mealType = currentMealType,
-                            foodName = "${food.name} ($portionDesc)",
+                            foodName = safeFoodName,
                             calories = cal,
                             proteinGrams = p,
                             carbsGrams = c,
                             fatGrams = f
                         )
                     )
+                )
 
-                    foodAdapter.notifyDataSetChanged()
-                    Toast.makeText(
-                        this,
-                        "Đã thêm $portionDesc ${food.name} vào bữa $currentMealType!",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
+                foodAdapter.notifyDataSetChanged()
+                updateConfirmButtonText()
+                Toast.makeText(
+                    this,
+                    "Đã chọn $portionDesc ${food.name} • Bấm 'Lưu (${stagedMeals.size}) món vào thực đơn' để lưu",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         }
         binding.rvFoodResults.layoutManager = lm
@@ -442,7 +478,7 @@ class LogMealModalActivity : BaseActivity() {
         tvName.text = food.name
         tvMeal.text = "Ghi nhận vào: $mealLabel"
         tvBaseServing.text = "Định lượng cơ bản: $baseServingText • ${food.calories} kcal"
-        btnSave.text = "Thêm vào nhật ký"
+        btnSave.text = "Chọn món này"
 
         var isSyncingPortion = false
 
@@ -601,7 +637,7 @@ class LogMealModalActivity : BaseActivity() {
     }
 
     private fun handleConfirmAddMeal() {
-        if (selectedMeals.isEmpty()) {
+        if (stagedMeals.isEmpty()) {
             Toast.makeText(this, "Vui lòng chọn ít nhất 1 món ăn", Toast.LENGTH_SHORT).show()
             return
         }
@@ -620,18 +656,18 @@ class LogMealModalActivity : BaseActivity() {
         val api = ApiClient.getService(this)
         lifecycleScope.launch {
             var awardedXp = 0
-            val allSucceeded = try {
-                withContext(Dispatchers.IO) {
-                    var okAll = true
-                    selectedMeals.forEachIndexed { idx, meal ->
-                        if (idx in syncedMealIndices) return@forEachIndexed
-                        val idemKey = selectedMealKeys.getOrPut(idx) { UUID.randomUUID().toString() }
+            var lastErrorMessage: String? = null
+            val allSucceeded = withContext(Dispatchers.IO) {
+                var okAll = true
+                stagedMeals.forEach { meal ->
+                    if (meal.synced) return@forEach
+                    try {
                         val res = api.createNutritionLog(
-                            idempotencyKey = idemKey,
-                            request = meal
+                            idempotencyKey = meal.idempotencyKey,
+                            request = meal.request
                         )
                         if (res.isSuccessful && res.body()?.data != null) {
-                            syncedMealIndices.add(idx)
+                            meal.synced = true
                             val dto = res.body()!!.data!!
                             awardedXp += dto.xpAwarded
                             dto.gamification?.let { gam ->
@@ -641,12 +677,17 @@ class LogMealModalActivity : BaseActivity() {
                             }
                         } else {
                             okAll = false
+                            lastErrorMessage = ApiErrorParser.extractMessage(
+                                res,
+                                "Không thể lưu món ăn (HTTP ${res.code()})"
+                            )
                         }
+                    } catch (e: Exception) {
+                        okAll = false
+                        lastErrorMessage = "Lỗi kết nối máy chủ: ${e.localizedMessage ?: "vui lòng thử lại"}"
                     }
-                    okAll
                 }
-            } catch (_: Exception) {
-                false
+                okAll
             }
 
             if (allSucceeded) {
@@ -654,7 +695,7 @@ class LogMealModalActivity : BaseActivity() {
                 val xpSuffix = if (awardedXp > 0) " (+${awardedXp} XP)" else ""
                 Toast.makeText(
                     this@LogMealModalActivity,
-                    "✓ Đã ghi nhận ${selectedMeals.size} món ăn vào nhật ký dinh dưỡng!$xpSuffix",
+                    "✓ Đã ghi nhận ${stagedMeals.size} món ăn vào nhật ký dinh dưỡng!$xpSuffix",
                     Toast.LENGTH_SHORT
                 ).show()
                 finish()
@@ -662,7 +703,7 @@ class LogMealModalActivity : BaseActivity() {
                 binding.btnConfirmAddMeal.isEnabled = true
                 Toast.makeText(
                     this@LogMealModalActivity,
-                    "Không thể lưu đầy đủ món ăn lên máy chủ. Vui lòng thử lại.",
+                    lastErrorMessage ?: "Không thể lưu đầy đủ món ăn lên máy chủ. Vui lòng thử lại.",
                     Toast.LENGTH_LONG
                 ).show()
             }
