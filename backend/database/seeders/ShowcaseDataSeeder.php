@@ -121,8 +121,11 @@ class ShowcaseDataSeeder extends Seeder
 
     public function run(): void
     {
-        if (app()->isProduction()) {
-            $this->command?->warn('ShowcaseDataSeeder is disabled in production.');
+        $adminEmail = strtolower(trim((string) env('ADMIN_EMAIL', '')));
+        $adminPassword = (string) env('ADMIN_PASSWORD', '');
+
+        if (app()->isProduction() && ($adminEmail === '' || $adminPassword === '')) {
+            $this->command?->warn('ShowcaseDataSeeder skipped in production: set ADMIN_EMAIL and ADMIN_PASSWORD to seed demo data.');
             return;
         }
 
@@ -150,7 +153,7 @@ class ShowcaseDataSeeder extends Seeder
         $posts = $this->seedCommunity($demoUser, $showcaseUsers, $workoutLogs, $now);
         $this->seedSocialGraph($demoUser, $showcaseUsers, $posts, $now);
 
-        $this->command?->info('ShowcaseDataSeeder: Đã tạo đầy đủ dữ liệu mẫu 90 ngày (User & Admin: ' . self::DEMO_EMAIL . ').');
+        $this->command?->info('ShowcaseDataSeeder: Đã tạo đầy đủ dữ liệu mẫu 90 ngày (User & Admin: ' . $demoUser->email . ').');
     }
 
     private function showcaseUuid(int $seq): string
@@ -177,11 +180,19 @@ class ShowcaseDataSeeder extends Seeder
 
     private function ensureDemoUser(Carbon $now): User
     {
+        $adminEmail = strtolower(trim((string) env('ADMIN_EMAIL', '')));
+        $adminPassword = (string) env('ADMIN_PASSWORD', '');
+        $useAdmin = $adminEmail !== '' && $adminPassword !== '';
+
+        $email = $useAdmin ? $adminEmail : self::DEMO_EMAIL;
+        $password = $useAdmin ? $adminPassword : self::DEMO_PASSWORD;
+        $name = $useAdmin ? 'FitTrack Admin' : 'Demo Athlete';
+
         $user = User::updateOrCreate(
-            ['email' => self::DEMO_EMAIL],
+            ['email' => $email],
             [
-                'name' => 'Demo Athlete',
-                'password' => Hash::make(self::DEMO_PASSWORD),
+                'name' => $name,
+                'password' => Hash::make($password),
                 'role' => 'admin',
                 'goal' => 'muscle_gain',
                 'gender' => 'male',

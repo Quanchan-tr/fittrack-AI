@@ -10,14 +10,16 @@ use Illuminate\Console\Command;
 
 class SeedDemoCommand extends Command
 {
-    protected $signature = 'app:seed-demo {--fresh : Drop all tables and re-run migrations before seeding}';
+    protected $signature = 'app:seed-demo
+                            {--fresh : Drop all tables and re-run migrations before seeding}
+                            {--force : Force seeding in production when ADMIN_EMAIL and ADMIN_PASSWORD are set}';
 
-    protected $description = 'Seed reference datasets and complete 90-day demo data for local/staging (disabled in production).';
+    protected $description = 'Seed reference datasets and complete 90-day demo data for User & Admin dashboards.';
 
     public function handle(): int
     {
-        if (app()->isProduction()) {
-            $this->error('app:seed-demo is disabled in production.');
+        if (app()->isProduction() && !$this->option('force')) {
+            $this->error('In production, pass --force (with ADMIN_EMAIL and ADMIN_PASSWORD set) to run app:seed-demo.');
             return self::FAILURE;
         }
 
@@ -26,26 +28,25 @@ class SeedDemoCommand extends Command
             $this->call('migrate:fresh', ['--force' => true]);
         }
 
-        $this->info('Seeding reference datasets and baseline accounts (DatabaseSeeder)...');
+        $this->info('Seeding reference datasets, accounts, and 90-day showcase data (DatabaseSeeder)...');
         $this->call('db:seed', [
             '--class' => DatabaseSeeder::class,
             '--force' => true,
         ]);
 
-        $this->info('Seeding 90-day showcase & AI observability data (ShowcaseDataSeeder)...');
-        $this->call('db:seed', [
-            '--class' => ShowcaseDataSeeder::class,
-            '--force' => true,
-        ]);
+        $adminEmail = strtolower(trim((string) env('ADMIN_EMAIL', app()->isProduction() ? '' : 'admin@fittrack.vn')));
+        $adminPassword = (string) env('ADMIN_PASSWORD', app()->isProduction() ? '' : 'Admin@123456');
+
+        $rows = [];
+        if ($adminEmail !== '' && $adminPassword !== '') {
+            $rows[] = ['Admin + Demo Data', $adminEmail, '(from ADMIN_PASSWORD)', 'User App + Admin Console (/admin)'];
+        }
+        if (!app()->isProduction()) {
+            $rows[] = ['Local Demo Account', ShowcaseDataSeeder::DEMO_EMAIL, ShowcaseDataSeeder::DEMO_PASSWORD, 'User App + Admin Console (/admin)'];
+        }
 
         $this->newLine();
-        $this->table(
-            ['Account Type', 'Email', 'Password', 'Access'],
-            [
-                ['Demo Account', ShowcaseDataSeeder::DEMO_EMAIL, ShowcaseDataSeeder::DEMO_PASSWORD, 'User App + Admin Console (/admin)'],
-                ['Default Admin', 'admin@fittrack.vn', 'Admin@123456', 'Admin Console (/admin)'],
-            ]
-        );
+        $this->table(['Account Type', 'Email', 'Password', 'Access'], $rows);
         $this->comment('To remove demo records without touching real data: php artisan app:clear-showcase-data');
 
         return self::SUCCESS;

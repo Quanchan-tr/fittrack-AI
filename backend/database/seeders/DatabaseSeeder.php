@@ -63,6 +63,10 @@ class DatabaseSeeder extends Seeder
         $this->call(FoodDatasetSeeder::class);
         $this->call(AvatarItemSeeder::class);
 
+        if (!app()->isProduction() || ($adminEmail !== '' && $adminPassword !== '')) {
+            $this->call(ShowcaseDataSeeder::class);
+        }
+
         if (!app()->isProduction() && count($demoUsers) > 0) {
             // Unlock all avatar items for local dev demo accounts only
             $allItems = AvatarItem::all();
