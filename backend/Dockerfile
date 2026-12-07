@@ -32,7 +32,11 @@ RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh && chmod +x /usr/local/bin/ent
 COPY . .
 
 # Set up directories and permissions
-RUN mkdir -p /var/log/supervisor /var/run /var/www/html/storage /var/www/html/bootstrap/cache && \
+RUN mkdir -p /var/log/supervisor /var/run \
+        /var/www/html/storage/framework/views \
+        /var/www/html/storage/framework/cache \
+        /var/www/html/storage/framework/sessions \
+        /var/www/html/bootstrap/cache && \
     chmod -R 775 /var/www/html/storage /var/www/html/bootstrap/cache && \
     chown -R www-data:www-data /var/www/html/storage /var/www/html/bootstrap/cache
 
