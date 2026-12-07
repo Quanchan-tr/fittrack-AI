@@ -31,7 +31,7 @@ class WorkoutRoutineController extends Controller
             'title' => 'required|string|max:150',
             'description' => 'nullable|string',
             'target_split' => 'nullable|string|max:50',
-            'schedule_days' => 'required|array',
+            'schedule_days' => 'nullable|array',
             'schedule_days.*' => 'string|in:monday,tuesday,wednesday,thursday,friday,saturday,sunday',
             'routine_data' => 'nullable|array',
             'is_active' => 'nullable|boolean',
@@ -42,7 +42,7 @@ class WorkoutRoutineController extends Controller
             'title' => $validated['title'],
             'description' => $validated['description'] ?? null,
             'target_split' => $validated['target_split'] ?? 'full_body',
-            'schedule_days' => $validated['schedule_days'],
+            'schedule_days' => array_values(array_unique($validated['schedule_days'] ?? [])),
             'routine_data' => $validated['routine_data'] ?? null,
             'is_active' => $validated['is_active'] ?? true,
         ]);
@@ -73,11 +73,15 @@ class WorkoutRoutineController extends Controller
             'title' => 'sometimes|required|string|max:150',
             'description' => 'nullable|string',
             'target_split' => 'nullable|string|max:50',
-            'schedule_days' => 'sometimes|array',
+            'schedule_days' => 'sometimes|nullable|array',
             'schedule_days.*' => 'string|in:monday,tuesday,wednesday,thursday,friday,saturday,sunday',
             'routine_data' => 'nullable|array',
             'is_active' => 'nullable|boolean',
         ]);
+
+        if (array_key_exists('schedule_days', $validated)) {
+            $validated['schedule_days'] = array_values(array_unique($validated['schedule_days'] ?? []));
+        }
 
         $routine->update($validated);
 

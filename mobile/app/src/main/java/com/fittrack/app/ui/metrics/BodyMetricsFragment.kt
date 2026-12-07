@@ -1558,23 +1558,30 @@ class BodyMetricsFragment : Fragment() {
             btnAdd.isEnabled = false
             val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
             viewLifecycleOwner.lifecycleScope.launch {
-                val ok = withContext(Dispatchers.IO) {
+                val (ok, errorMsg) = withContext(Dispatchers.IO) {
                     try {
                         val res = ApiClient.getService(ctx).createNutritionLog(
                             idempotencyKey = UUID.randomUUID().toString(),
                             request = CreateNutritionLogRequest(
                                 logDate = todayStr,
                                 mealType = selectedMealType,
-                                foodName = combo.name,
-                                calories = combo.calories,
-                                proteinGrams = combo.protein.toDouble(),
-                                carbsGrams = combo.carbs.toDouble(),
-                                fatGrams = combo.fat.toDouble()
+                                foodName = combo.name.take(150),
+                                calories = combo.calories.coerceIn(0, 10000),
+                                proteinGrams = combo.protein.toDouble().coerceIn(0.0, 1000.0),
+                                carbsGrams = combo.carbs.toDouble().coerceIn(0.0, 1000.0),
+                                fatGrams = combo.fat.toDouble().coerceIn(0.0, 1000.0)
                             )
                         )
-                        res.isSuccessful
-                    } catch (_: Exception) {
-                        false
+                        if (res.isSuccessful) {
+                            true to null
+                        } else {
+                            false to ApiErrorParser.extractMessage(
+                                res,
+                                "Lỗi máy chủ (${res.code()}): không thể ghi nhận combo."
+                            )
+                        }
+                    } catch (e: Exception) {
+                        false to "Lỗi kết nối máy chủ: ${e.localizedMessage ?: "vui lòng thử lại"}"
                     }
                 }
                 if (!isAdded || _binding == null) return@launch
@@ -1584,7 +1591,7 @@ class BodyMetricsFragment : Fragment() {
                     Snackbar.make(binding.root, "Đã ghi nhận ${combo.name} vào nhật ký!", Snackbar.LENGTH_SHORT).show()
                     fetchMetricsAndNutritionFromBackend()
                 } else {
-                    Toast.makeText(ctx, "Lỗi máy chủ: không thể ghi nhận combo.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, errorMsg ?: "Lỗi máy chủ: không thể ghi nhận combo.", Toast.LENGTH_LONG).show()
                 }
             }
         }

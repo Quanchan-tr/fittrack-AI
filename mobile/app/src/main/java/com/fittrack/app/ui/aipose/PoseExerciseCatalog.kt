@@ -9,7 +9,8 @@ data class PoseExerciseOption(
     val keywords: List<String>,
     val defaultMuscle: String,
     val defaultEquipment: String,
-    val defaultSteps: List<String>
+    val defaultSteps: List<String>,
+    val preferredNames: List<String> = emptyList()
 )
 
 object PoseExerciseCatalog {
@@ -25,6 +26,13 @@ object PoseExerciseCatalog {
                 "Đứng hai chân rộng bằng vai, mũi chân hơi xoay nhẹ ra ngoài.",
                 "Giữ lưng thẳng, đẩy hông ra sau và hạ người xuống cho đến khi đùi song song sàn.",
                 "Đẩy gót chân đứng thẳng lên về vị trí ban đầu."
+            ),
+            preferredNames = listOf(
+                "bodyweight squat",
+                "air squat",
+                "dumbbell squat",
+                "barbell back squat",
+                "barbell full squat (side pov)"
             )
         ),
         PoseExerciseOption(
@@ -38,7 +46,8 @@ object PoseExerciseCatalog {
                 "Chống hai tay rộng hơn vai, giữ đầu, lưng và gót chân thành một đường thẳng.",
                 "Gập khuỷu tay hạ ngực xuống gần sàn, giữ khuỷu khép khoảng 45°.",
                 "Đẩy tay nâng thân người trở lại vị trí ban đầu."
-            )
+            ),
+            preferredNames = listOf("push-up", "push up")
         ),
         PoseExerciseOption(
             key = "plank",
@@ -51,6 +60,12 @@ object PoseExerciseCatalog {
                 "Chống cẳng tay vuông góc dưới vai, mũi chân chống xuống sàn.",
                 "Siết chặt cơ bụng và mông để giữ lưng thẳng, tránh võng thắt lưng.",
                 "Giữ tư thế ổn định và hít thở đều."
+            ),
+            preferredNames = listOf(
+                "front plank",
+                "plank",
+                "weighted front plank",
+                "front plank with twist"
             )
         ),
         PoseExerciseOption(
@@ -64,6 +79,12 @@ object PoseExerciseCatalog {
                 "Đứng thẳng, bước một chân lên trước với khoảng cách thoải mái.",
                 "Hạ thẳng thân người cho đến khi cả hai gối gập khoảng 90°, gối trước không vượt quá mũi chân.",
                 "Đạp chân trước đứng dậy trở về tư thế ban đầu."
+            ),
+            preferredNames = listOf(
+                "forward lunge (male)",
+                "walking lunge",
+                "dumbbell lunge",
+                "barbell lunge"
             )
         ),
         PoseExerciseOption(
@@ -77,6 +98,11 @@ object PoseExerciseCatalog {
                 "Nằm ngửa trên thảm, gập gối và đặt hai bàn chân phẳng trên sàn.",
                 "Siết chặt cơ mông và cơ bụng, nhấc hông lên tạo đường thẳng từ vai đến gối.",
                 "Giữ 1 nhịp ở đỉnh rồi từ từ hạ hông xuống vị trí ban đầu."
+            ),
+            preferredNames = listOf(
+                "low glute bridge on floor",
+                "glute bridge",
+                "barbell glute bridge"
             )
         ),
         PoseExerciseOption(
@@ -90,7 +116,8 @@ object PoseExerciseCatalog {
                 "Đứng thẳng, hai chân khép và hai tay xuôi theo thân.",
                 "Bật nhảy tách rộng hai chân đồng thời vung hai tay lên cao qua đầu.",
                 "Bật nhảy thu chân và hạ tay về tư thế ban đầu theo nhịp đều."
-            )
+            ),
+            preferredNames = listOf("jumping jack", "jack jump (male)")
         ),
         PoseExerciseOption(
             key = "mountain_climber",
@@ -103,7 +130,8 @@ object PoseExerciseCatalog {
                 "Vào tư thế plank cao, hai tay chống thẳng ngay dưới vai.",
                 "Co nhanh một đầu gối về phía ngực trong khi giữ lưng và hông ổn định.",
                 "Đổi chân liên tục theo nhịp kiểm soát."
-            )
+            ),
+            preferredNames = listOf("mountain climber")
         ),
         PoseExerciseOption(
             key = "wall_sit",
@@ -116,7 +144,8 @@ object PoseExerciseCatalog {
                 "Đứng tựa lưng phẳng vào tường, hai chân bước lên trước rộng bằng vai.",
                 "Trượt lưng xuống tường cho đến khi đùi song song sàn và gối gập 90°.",
                 "Giữ lưng áp sát tường và duy trì tư thế."
-            )
+            ),
+            preferredNames = listOf("wall sit", "wall-sit", "march sit (wall)")
         ),
         PoseExerciseOption(
             key = "bicep_curl",
@@ -129,6 +158,12 @@ object PoseExerciseCatalog {
                 "Đứng thẳng, hai tay cầm tạ buông xuôi, khuỷu tay khép sát thân người.",
                 "Cuốn tạ lên về phía vai bằng cơ tay trước, giữ cố định phần khuỷu tay.",
                 "Hạ tạ xuống chậm có kiểm soát về vị trí ban đầu."
+            ),
+            preferredNames = listOf(
+                "dumbbell biceps curl",
+                "dumbbell standing biceps curl",
+                "barbell curl",
+                "dumbbell alternate biceps curl"
             )
         ),
         PoseExerciseOption(
@@ -142,6 +177,12 @@ object PoseExerciseCatalog {
                 "Giữ tạ ngang tầm vai, lưng thẳng và siết nhẹ cơ bụng.",
                 "Đẩy tạ thẳng lên cao qua đầu nhưng không khóa cứng khớp khuỷu.",
                 "Hạ tạ có kiểm soát trở về ngang vai."
+            ),
+            preferredNames = listOf(
+                "dumbbell standing overhead press",
+                "dumbbell seated shoulder press",
+                "barbell seated overhead press",
+                "barbell standing wide military press"
             )
         ),
         PoseExerciseOption(
@@ -155,7 +196,8 @@ object PoseExerciseCatalog {
                 "Đứng rộng bằng hông, giữ lưng thẳng tự nhiên và đẩy hông ra sau để gập người.",
                 "Nắm thanh tạ sát ống chân, siết chặt cơ lưng và cơ cốt lõi.",
                 "Đạp sàn đẩy hông về trước để đứng thẳng lên, sau đó hạ tạ theo quỹ đạo ngược lại."
-            )
+            ),
+            preferredNames = listOf("barbell deadlift", "dumbbell deadlift")
         ),
         PoseExerciseOption(
             key = "situp",
@@ -168,6 +210,11 @@ object PoseExerciseCatalog {
                 "Nằm ngửa trên thảm, gập gối và đặt hai bàn chân trên sàn.",
                 "Đặt nhẹ tay sau đầu hoặc trước ngực, gập thân trên lên bằng cơ bụng.",
                 "Từ từ hạ lưng xuống có kiểm soát về vị trí ban đầu."
+            ),
+            preferredNames = listOf(
+                "sit-up with arms on chest",
+                "sit-up v. 2",
+                "arms overhead full sit-up (male)"
             )
         ),
         PoseExerciseOption(
@@ -181,7 +228,8 @@ object PoseExerciseCatalog {
                 "Đứng thẳng, hai tay cầm tạ đặt hai bên hông, khuỷu tay hơi gập nhẹ.",
                 "Nâng hai tay sang ngang lên tới tầm vai, tránh nhún cầu vai.",
                 "Hạ tạ xuống chậm có kiểm soát."
-            )
+            ),
+            preferredNames = listOf("dumbbell lateral raise")
         )
     )
 
@@ -189,7 +237,11 @@ object PoseExerciseCatalog {
     private val exoticModifiers = listOf(
         "band", "bosu", "archer", "one arm", "single arm", "single leg",
         "swiss ball", "stability ball", "cable", "smith", "kettlebell", "suspended",
-        "weighted", "decline", "cross body"
+        "decline", "cross body", "lever", "leverage", "jump", "plyo", "clap",
+        "march", "power point", "concentration", "arnold", "3/4", "quarter", "half",
+        "split", "sissy", "potty", "curtsey", "curtsy", "side", "reverse",
+        "kneeling", "jackknife", "jack knife", "twisting", "incline", "rear",
+        "landmine", "assisted", "leg", "wrist", "stork", "waiter"
     )
 
     fun findOption(key: String): PoseExerciseOption =
@@ -204,13 +256,20 @@ object PoseExerciseCatalog {
 
         val name = ex.name.lowercase().trim()
         val equip = ex.equipment.orEmpty().lowercase()
-        if (equip.contains("body weight") || equip.contains("trọng lượng cơ thể") || equip.contains("assisted")) {
-            score += 6
+        val opt = byKey[optKey]
+        val prefIdx = opt?.preferredNames?.indexOf(name) ?: -1
+        if (prefIdx >= 0) {
+            score += 80 - prefIdx * 10
         }
-        for (mod in exoticModifiers) {
-            if (name.contains(mod)) score -= 12
+        if (equip.contains("body weight") || equip.contains("trọng lượng cơ thể")) {
+            score += 4
         }
-        if (name == optKey.replace('_', ' ') || name == optKey.replace('_', '-')) score += 12
+        if (prefIdx < 0) {
+            for (mod in exoticModifiers) {
+                if (name.contains(mod)) score -= 14
+            }
+        }
+        if (name == optKey.replace('_', ' ') || name == optKey.replace('_', '-')) score += 15
         score -= (name.length / 4).coerceAtMost(20)
         return score
     }

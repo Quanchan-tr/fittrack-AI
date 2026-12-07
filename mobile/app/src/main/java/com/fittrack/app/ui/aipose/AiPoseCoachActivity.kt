@@ -372,7 +372,7 @@ class AiPoseCoachActivity : BaseActivity() {
         val option = PoseExerciseCatalog.findOption(selectedExerciseType)
         val detail = poseExerciseDetails[selectedExerciseType]
 
-        binding.tvPoseGuideName.text = detail?.name?.takeIf { it.isNotBlank() } ?: option.label
+        binding.tvPoseGuideName.text = option.label
 
         val mediaUrl = detail?.gifUrl?.takeIf { it.isNotBlank() }
             ?: detail?.thumbnailUrl?.takeIf { it.isNotBlank() }
@@ -386,13 +386,8 @@ class AiPoseCoachActivity : BaseActivity() {
         // Metadata badges: Nhóm cơ / Dụng cụ / Độ khó
         binding.llPoseGuideBadges.removeAllViews()
         val badges = buildList {
-            val muscle = detail?.targetMuscle?.takeIf { it.isNotBlank() }
-                ?: detail?.bodyPart?.takeIf { it.isNotBlank() }
-                ?: detail?.muscleGroup?.takeIf { it.isNotBlank() }
-                ?: option.defaultMuscle
-            add("Nhóm cơ: $muscle")
-            val equip = detail?.equipment?.takeIf { it.isNotBlank() } ?: option.defaultEquipment
-            add("Dụng cụ: $equip")
+            add("Nhóm cơ: ${option.defaultMuscle}")
+            add("Dụng cụ: ${option.defaultEquipment}")
             detail?.difficulty?.takeIf { it.isNotBlank() }?.let { add("Độ khó: $it") }
         }
         if (badges.isEmpty()) {
@@ -431,11 +426,7 @@ class AiPoseCoachActivity : BaseActivity() {
 
         // Step-by-step instructions (up to 5 steps)
         binding.llPoseGuideSteps.removeAllViews()
-        val steps = detail?.instructions.orEmpty()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .ifEmpty { option.defaultSteps }
-            .take(5)
+        val steps = option.defaultSteps.take(5)
         if (steps.isEmpty()) {
             binding.tvPoseGuideStepsTitle.visibility = View.GONE
             binding.llPoseGuideSteps.visibility = View.GONE
