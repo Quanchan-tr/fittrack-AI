@@ -24,6 +24,7 @@ import {
 } from '@/lib/adminApi';
 import { AiTelemetryCards } from '@/components/admin/AiTelemetryCards';
 import { PlannerDetailDrawer, PoseDetailDrawer } from '@/components/admin/AiLogDrawers';
+import { AiRulesReferenceCard } from '@/components/admin/AiRulesReferenceCard';
 import { getPoseRuleMeta } from '@/lib/poseRuleEngine';
 
 const RANGE_OPTIONS: Array<{ value: AdminStatsRange; label: string }> = [
@@ -925,6 +926,9 @@ export default function AdminAiPage() {
           </div>
         )}
       </section>
+
+      {/* System Rules Reference Card */}
+      <AiRulesReferenceCard judgeThreshold={judgeData?.threshold ?? 90} />
 
       {/* Slide-over Drawers */}
       {plannerDrawerOpen && (

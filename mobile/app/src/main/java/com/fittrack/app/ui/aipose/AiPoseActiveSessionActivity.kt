@@ -5,9 +5,14 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.util.Log
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,6 +21,7 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
@@ -28,6 +34,9 @@ import com.fittrack.app.databinding.ActivityAiPoseActiveSessionBinding
 import com.fittrack.app.ui.BaseActivity
 import com.fittrack.app.util.WindowInsetsHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -57,6 +66,14 @@ class AiPoseActiveSessionActivity : BaseActivity() {
     private var currentScore = 0
     private var exerciseId: String? = null
     private var exerciseType: String = "squat"
+    private var videoUriString: String? = null
+    private val isVideoMode: Boolean get() = !videoUriString.isNullOrBlank()
+
+    private var mediaPlayer: MediaPlayer? = null
+    private var videoSurface: Surface? = null
+    private var videoFrameJob: Job? = null
+    private var videoPrepared = false
+    private var videoCompleted = false
 
     private var webSocket: WebSocket? = null
     @Volatile
@@ -110,12 +127,20 @@ class AiPoseActiveSessionActivity : BaseActivity() {
         cameraExecutor = Executors.newSingleThreadExecutor()
         exerciseId = intent.getStringExtra("EXERCISE_ID")
         exerciseType = intent.getStringExtra("EXERCISE_TYPE")?.lowercase()?.ifBlank { "squat" } ?: "squat"
+        videoUriString = intent.getStringExtra("VIDEO_URI")
 
         setupListeners()
         initTextToSpeech()
         initLivePoseSessionUi()
         connectPoseWebSocket()
-        checkAndStartCamera()
+        if (isVideoMode) {
+            binding.previewViewCamera.visibility = View.GONE
+            binding.textureViewVideo.visibility = View.VISIBLE
+            binding.btnFlipCamera.visibility = View.INVISIBLE
+            setupVideoPlayback(Uri.parse(videoUriString!!))
+        } else {
+            checkAndStartCamera()
+        }
     }
 
     private fun initTextToSpeech() {
@@ -434,6 +459,189 @@ class AiPoseActiveSessionActivity : BaseActivity() {
         }
     }
 
+    private fun setupVideoPlayback(uri: Uri) {
+        binding.textureViewVideo.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
+                startMediaPlayerWithSurface(uri, surfaceTexture)
+            }
+
+            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {}
+
+            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                releaseVideoPlayer()
+                return true
+            }
+
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+        }
+        val existingSurface = binding.textureViewVideo.surfaceTexture
+        if (binding.textureViewVideo.isAvailable && existingSurface != null) {
+            startMediaPlayerWithSurface(uri, existingSurface)
+        }
+    }
+
+    private fun startMediaPlayerWithSurface(uri: Uri, surfaceTexture: SurfaceTexture) {
+        releaseVideoPlayer()
+        videoPrepared = false
+        videoCompleted = false
+        val surface = Surface(surfaceTexture)
+        videoSurface = surface
+        try {
+            val mp = MediaPlayer().apply {
+                setDataSource(this@AiPoseActiveSessionActivity, uri)
+                setSurface(surface)
+                setVolume(0f, 0f)
+                setOnPreparedListener { preparedMp ->
+                    if (isFinishing || isDestroyed) return@setOnPreparedListener
+                    videoPrepared = true
+                    fitVideoAndOverlayBounds(preparedMp.videoWidth, preparedMp.videoHeight)
+                    lifecycleScope.launch {
+                        // Brief wait for Pose WebSocket handshake so initial frames aren't dropped.
+                        repeat(20) {
+                            if (wsConnected || isFinishing || isDestroyed) return@repeat
+                            delay(100L)
+                        }
+                        if (isFinishing || isDestroyed || !videoPrepared) return@launch
+                        try {
+                            preparedMp.start()
+                            startVideoFrameStreaming()
+                        } catch (_: IllegalStateException) { }
+                    }
+                }
+                setOnCompletionListener {
+                    videoCompleted = true
+                    videoFrameJob?.cancel()
+                    videoFrameJob = null
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            updateFormStatusBadge(
+                                "HOÀN TẤT • ${currentScore}%",
+                                R.color.pose_badge_good_bg,
+                                R.color.pose_badge_good_text
+                            )
+                            binding.tvAngleGuidance.text =
+                                "Phân tích video hoàn tất ($repCount reps • $currentScore/100). Nhấn Hoàn thành để lưu."
+                        }
+                    }
+                }
+                setOnErrorListener { _, _, _ ->
+                    videoFrameJob?.cancel()
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            updateFormStatusBadge(
+                                "LỖI VIDEO",
+                                R.color.pose_badge_warn_bg,
+                                R.color.pose_badge_warn_text
+                            )
+                            Toast.makeText(
+                                this@AiPoseActiveSessionActivity,
+                                "Không thể phát tệp video đã chọn.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    true
+                }
+                prepareAsync()
+            }
+            mediaPlayer = mp
+        } catch (e: Exception) {
+            Log.w("AiPoseActive", "Failed to open video URI", e)
+            Toast.makeText(this, "Không thể mở video đã chọn.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun fitVideoAndOverlayBounds(videoWidth: Int, videoHeight: Int) {
+        if (videoWidth <= 0 || videoHeight <= 0) return
+        val applyFit = {
+            val cw = binding.root.width
+            val ch = binding.root.height
+            if (cw > 0 && ch > 0) {
+                val scale = minOf(cw.toFloat() / videoWidth, ch.toFloat() / videoHeight)
+                val fittedW = (videoWidth * scale).toInt().coerceAtLeast(1)
+                val fittedH = (videoHeight * scale).toInt().coerceAtLeast(1)
+                listOf(binding.textureViewVideo, binding.poseOverlayView).forEach { view ->
+                    val lp = view.layoutParams as ConstraintLayout.LayoutParams
+                    lp.width = fittedW
+                    lp.height = fittedH
+                    view.layoutParams = lp
+                }
+            }
+        }
+        if (binding.root.width > 0 && binding.root.height > 0) applyFit() else binding.root.post { applyFit() }
+    }
+
+    private fun startVideoFrameStreaming() {
+        videoFrameJob?.cancel()
+        videoFrameJob = lifecycleScope.launch {
+            while (isActive) {
+                val mp = mediaPlayer
+                if (mp == null || videoCompleted) break
+                val playing = try {
+                    mp.isPlaying
+                } catch (_: IllegalStateException) {
+                    false
+                }
+                if (playing && wsConnected && webSocket != null) {
+                    val bmp = binding.textureViewVideo.bitmap
+                    if (bmp != null) {
+                        val bytes = withContext(Dispatchers.Default) {
+                            bitmapToJpeg(bmp)
+                        }
+                        if (bytes != null && wsConnected) {
+                            webSocket?.send(bytes.toByteString())
+                        }
+                    }
+                }
+                delay(120L)
+            }
+        }
+    }
+
+    private fun bitmapToJpeg(rawBmp: Bitmap): ByteArray? {
+        var scaledBmp: Bitmap? = null
+        return try {
+            val maxDim = maxOf(rawBmp.width, rawBmp.height)
+            val target = if (maxDim > 640) {
+                val scale = 640f / maxDim
+                val w = (rawBmp.width * scale).toInt().coerceAtLeast(1)
+                val h = (rawBmp.height * scale).toInt().coerceAtLeast(1)
+                scaledBmp = Bitmap.createScaledBitmap(rawBmp, w, h, true)
+                scaledBmp
+            } else {
+                rawBmp
+            }
+            val out = ByteArrayOutputStream()
+            target.compress(Bitmap.CompressFormat.JPEG, 70, out)
+            out.toByteArray()
+        } catch (e: Exception) {
+            Log.w("AiPoseActive", "Video bitmap compression failed", e)
+            null
+        } finally {
+            if (scaledBmp != null && scaledBmp !== rawBmp && !scaledBmp.isRecycled) {
+                scaledBmp.recycle()
+            }
+            if (!rawBmp.isRecycled) {
+                rawBmp.recycle()
+            }
+        }
+    }
+
+    private fun releaseVideoPlayer() {
+        videoFrameJob?.cancel()
+        videoFrameJob = null
+        videoPrepared = false
+        try {
+            mediaPlayer?.stop()
+        } catch (_: Exception) { }
+        try {
+            mediaPlayer?.release()
+        } catch (_: Exception) { }
+        mediaPlayer = null
+        videoSurface?.release()
+        videoSurface = null
+    }
+
     private fun setupListeners() {
         binding.btnClose.setOnClickListener {
             finish()
@@ -478,7 +686,8 @@ class AiPoseActiveSessionActivity : BaseActivity() {
 
     private fun initLivePoseSessionUi() {
         val option = PoseExerciseCatalog.findOption(exerciseType)
-        binding.tvLiveTag.text = "LIVE • ${option.label.uppercase(Locale.US)}"
+        val prefix = if (isVideoMode) "VIDEO" else "LIVE"
+        binding.tvLiveTag.text = "$prefix • ${option.label.uppercase(Locale.US)}"
         binding.tvRepCount.text = "0"
         binding.tvAngleIndicator.text = "Góc: --°"
         binding.tvHipIndicator.text = "Trạng thái: Sẵn sàng"
@@ -528,7 +737,7 @@ class AiPoseActiveSessionActivity : BaseActivity() {
                             repCount = repCount,
                             score = currentScore,
                             feedbackJson = mapOf(
-                                "source" to "android_camera_ws",
+                                "source" to if (isVideoMode) "android_video_ws" else "android_camera_ws",
                                 "exercise_type" to exerciseType,
                                 "rep_count" to repCount,
                                 "valid_rep_count" to validRepCount,
@@ -553,13 +762,32 @@ class AiPoseActiveSessionActivity : BaseActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        if (isVideoMode && videoPrepared) {
+            try {
+                if (mediaPlayer?.isPlaying == true) mediaPlayer?.pause()
+            } catch (_: IllegalStateException) { }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (isVideoMode && videoPrepared && !videoCompleted) {
+            try {
+                if (mediaPlayer?.isPlaying == false) mediaPlayer?.start()
+            } catch (_: IllegalStateException) { }
+        }
+    }
+
     override fun onDestroy() {
-        super.onDestroy()
+        releaseVideoPlayer()
         tts?.stop()
         tts?.shutdown()
         tts = null
         webSocket?.close(1000, "Session finished")
         webSocket = null
         cameraExecutor.shutdown()
+        super.onDestroy()
     }
 }

@@ -144,7 +144,7 @@ function resolveCriterionRuleItems(
   });
 }
 
-const SYSTEM_CRITERIA_META = [
+export const SYSTEM_CRITERIA_META = [
   {
     key: 'volume_and_track_alignment',
     label: 'Volume & Track',

@@ -17,15 +17,26 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
+    <!-- Uploaded Video Playback Surface (shown in video mode instead of PreviewView) -->
+    <TextureView
+        android:id="@+id/texture_view_video"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
     <!-- Realtime Pose Skeleton Overlay -->
     <com.fittrack.app.ui.aipose.PoseOverlayView
         android:id="@+id/pose_overlay_view"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        app:layout_constraintBottom_toBottomOf="@id/preview_view_camera"
-        app:layout_constraintEnd_toEndOf="@id/preview_view_camera"
-        app:layout_constraintStart_toStartOf="@id/preview_view_camera"
-        app:layout_constraintTop_toTopOf="@id/preview_view_camera" />
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
 
     <!-- Top Overlay Controls -->
     <androidx.constraintlayout.widget.ConstraintLayout

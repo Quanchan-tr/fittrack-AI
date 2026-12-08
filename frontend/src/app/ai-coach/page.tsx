@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { apiRequest, generateUUID } from '@/lib/api';
+import { apiRequest } from '@/lib/api';
 import {
   usePoseDetection,
   type ExerciseType,
@@ -62,17 +62,6 @@ interface PoseExerciseDetail {
   equipment?: string | null;
   difficulty?: string | null;
   pose_rules_key?: string | null;
-}
-
-interface ServerUploadSessionResult {
-  sessionId: string;
-  status: 'pending' | 'processing' | 'completed' | 'failed';
-  repCount: number;
-  validRepCount: number;
-  score: number;
-  repLogs: RepLog[];
-  issues: PoseFeedbackIssue[];
-  errorMessage?: string;
 }
 
 function extractInstructionSteps(detail?: PoseExerciseDetail | null): string[] {
@@ -237,40 +226,9 @@ export default function AiCoachPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement>(null);
-  const uploadedVideoRef = useRef<HTMLVideoElement>(null);
-  const uploadedVideoUrlRef = useRef<string | null>(null);
-  const serverPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const serverPollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [uploadedVideoUrl, setUploadedVideoUrl] = useState<string | null>(null);
+  const [isVideoPlayback, setIsVideoPlayback] = useState(false);
   const [isUploadAnalyzing, setIsUploadAnalyzing] = useState(false);
-  const [uploadResult, setUploadResult] = useState<any>(null);
-  const [serverUploadSession, setServerUploadSession] = useState<ServerUploadSessionResult | null>(null);
-
-  const stopServerPolling = useCallback(() => {
-    if (serverPollTimeoutRef.current) {
-      clearTimeout(serverPollTimeoutRef.current);
-      serverPollTimeoutRef.current = null;
-    }
-    if (serverPollRef.current) {
-      clearInterval(serverPollRef.current);
-      serverPollRef.current = null;
-    }
-  }, []);
-
-  const clearUploadedVideo = useCallback(() => {
-    if (uploadedVideoUrlRef.current) {
-      URL.revokeObjectURL(uploadedVideoUrlRef.current);
-      uploadedVideoUrlRef.current = null;
-    }
-    setUploadedVideoUrl(null);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      stopServerPolling();
-      clearUploadedVideo();
-    };
-  }, [clearUploadedVideo, stopServerPolling]);
+  const [uploadResult, setUploadResult] = useState<{ error?: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -350,8 +308,11 @@ export default function AiCoachPage() {
     []
   );
 
+  const selectedExerciseMeta =
+    POSE_EXERCISES.find((ex) => ex.id === poseExercise) ?? POSE_EXERCISES[0];
+
   const saveSessionRef = useRef<(finalState: any) => Promise<void>>();
-  const activeSessionSourceRef = useRef<'camera' | 'upload_synced' | 'upload_local'>('camera');
+  const activeSessionSourceRef = useRef<'camera' | 'upload_local'>('camera');
 
   // MediaPipe hook
   const {
@@ -369,8 +330,8 @@ export default function AiCoachPage() {
     exercise: poseExercise,
     onRepCompleted: handleRepCompleted,
     onVideoEnded: (finalState) => {
-      // Uploaded videos that already created a server UPLOAD session must NOT duplicate as REALTIME.
-      if (finalState?.repCount > 0 && activeSessionSourceRef.current !== 'upload_synced') {
+      const shouldSaveHold = Boolean(selectedExerciseMeta.isHold && finalState?.holdSeconds > 0);
+      if (finalState?.repCount > 0 || shouldSaveHold) {
         saveSessionRef.current?.(finalState);
       }
     },
@@ -428,8 +389,6 @@ export default function AiCoachPage() {
 
   saveSessionRef.current = saveSession;
 
-  const selectedExerciseMeta =
-    POSE_EXERCISES.find((ex) => ex.id === poseExercise) ?? POSE_EXERCISES[0];
   const selectedExerciseDetail = poseExerciseDetails[poseExercise];
   const selectedGuideMedia = selectedExerciseDetail?.gif_url || selectedExerciseDetail?.thumbnail_url || null;
   const selectedGuideSteps = selectedExerciseMeta.defaultSteps;
@@ -444,18 +403,15 @@ export default function AiCoachPage() {
   // Start / Stop handler
   const handleToggleSession = async () => {
     if (isRunning) {
-      // Stop and save session (skip if this playback was an already-uploaded server session)
       const finalState = stop();
       const shouldSaveHold = Boolean(selectedExerciseMeta.isHold && metrics.landmarks !== null);
 
-      if ((metrics.repCount > 0 || shouldSaveHold) && activeSessionSourceRef.current !== 'upload_synced') {
+      if (metrics.repCount > 0 || shouldSaveHold) {
         await saveSession(finalState);
       }
     } else {
       // Start new live camera session
-      stopServerPolling();
-      clearUploadedVideo();
-      setServerUploadSession(null);
+      setIsVideoPlayback(false);
       setUploadResult(null);
       activeSessionSourceRef.current = 'camera';
       setRepLogs([]);
@@ -468,9 +424,7 @@ export default function AiCoachPage() {
   // Exercise change resets state
   const handleExerciseChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     if (isRunning) return; // Can't change mid-session
-    stopServerPolling();
-    clearUploadedVideo();
-    setServerUploadSession(null);
+    setIsVideoPlayback(false);
     setUploadResult(null);
     setGuideMediaError(false);
     setIsGuideOpen(true);
@@ -479,188 +433,34 @@ export default function AiCoachPage() {
     setRepLogs([]);
   };
 
-  const pollServerUploadSession = useCallback(
-    (sessionId: string) => {
-      stopServerPolling();
-      let attempts = 0;
-      const pollOnce = async () => {
-        attempts += 1;
-        if (attempts > 80) {
-          stopServerPolling();
-          return;
-        }
-        try {
-          const res = await apiRequest<{ data?: any }>(`/pose-check/sessions/${sessionId}`);
-          const data = res?.data;
-          if (!data) return;
-
-          if (data.status === 'completed') {
-            stopServerPolling();
-            const fb = data.feedback_json ?? {};
-            const rawReps: any[] = Array.isArray(fb.rep_feedback) ? fb.rep_feedback : [];
-            const mapIssue = (iss: any): PoseFeedbackIssue => ({
-              issueCode: String(iss.issue_code ?? 'FORM_ISSUE'),
-              severity: (iss.severity === 'high' || iss.severity === 'medium' || iss.severity === 'low'
-                ? iss.severity
-                : 'medium') as PoseFeedbackIssue['severity'],
-              message: String(iss.message ?? ''),
-              detail: iss.detail ?? undefined,
-              evidence: iss.evidence ?? undefined,
-            });
-            const mappedLogs: RepLog[] = rawReps.map((r: any, idx: number) => ({
-              repNumber: Number(r.rep_number ?? idx + 1),
-              score: Math.round(Number(r.score ?? 0)),
-              status: (r.status ?? 'GOOD_REP') as RepStatus,
-              isRepValid: r.is_rep_valid !== false,
-              timestamp: Date.now(),
-              timestampSec: typeof r.timestamp_sec === 'number' ? r.timestamp_sec : undefined,
-              issues: Array.isArray(r.issues) ? r.issues.map(mapIssue) : [],
-            }));
-            const summaryIssuesRaw: any[] = Array.isArray(fb.session_summary?.common_issues)
-              ? fb.session_summary.common_issues
-              : [];
-            const mappedIssues: PoseFeedbackIssue[] =
-              summaryIssuesRaw.length > 0
-                ? summaryIssuesRaw.map(mapIssue)
-                : Array.from(
-                    new Map(
-                      mappedLogs.flatMap((r) => r.issues).map((iss) => [iss.issueCode, iss]),
-                    ).values(),
-                  );
-            const finalReps = Number(data.rep_count ?? fb.rep_count ?? mappedLogs.length);
-            const finalValid = Number(
-              fb.valid_rep_count ?? mappedLogs.filter((r) => r.isRepValid).length
-            );
-            const finalScore = Math.round(Number(data.score ?? fb.score ?? 0));
-
-            setServerUploadSession({
-              sessionId,
-              status: 'completed',
-              repCount: finalReps,
-              validRepCount: finalValid,
-              score: finalScore,
-              repLogs: mappedLogs,
-              issues: mappedIssues,
-            });
-          } else if (data.status === 'failed') {
-            stopServerPolling();
-            const errMsg = data.error_message || 'AI Server không thể xử lý video này.';
-            setServerUploadSession({
-              sessionId,
-              status: 'failed',
-              repCount: 0,
-              validRepCount: 0,
-              score: 0,
-              repLogs: [],
-              issues: [],
-              errorMessage: errMsg,
-            });
-            setUploadResult({ error: errMsg });
-          }
-        } catch {
-          // Non-fatal transient polling error; retry on next tick
-        }
-      };
-
-      serverPollTimeoutRef.current = setTimeout(() => {
-        pollOnce();
-        serverPollRef.current = setInterval(pollOnce, 1500);
-      }, 700);
-    },
-    [stopServerPolling]
-  );
-
-  // Upload video for analysis (Single Source of Truth: server worker when online; local MediaPipe fallback offline)
+  // Upload video for direct client-side MediaPipe playback, skeleton overlay, rep counting & auto-save
   const handleVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    stopServerPolling();
-    clearUploadedVideo();
     if (isRunning) {
       stop();
     }
     reset();
     setRepLogs([]);
     setSaveSuccess(false);
-    setIsUploadAnalyzing(true);
     setUploadResult(null);
-    setServerUploadSession(null);
     setIsGuideOpen(false);
+    setIsVideoPlayback(true);
+    setIsUploadAnalyzing(true);
+    activeSessionSourceRef.current = 'upload_local';
 
-    let sessionId = generateUUID();
-    let isServerUploaded = false;
-
-    // 1. Upload to backend for deterministic, single-engine server-side analysis
-    const exerciseId = poseExerciseIds[poseExercise];
-    if (exerciseId) {
-      try {
-        const formData = new FormData();
-        formData.append('video', file);
-        formData.append('exercise_id', exerciseId);
-
-        const result = await apiRequest<{ data: { session_id: string; status: string } }>(
-          '/pose-check/upload',
-          {
-            method: 'POST',
-            body: formData,
-            useIdempotency: true,
-          }
-        );
-        if (result?.data?.session_id) {
-          sessionId = result.data.session_id;
-          isServerUploaded = true;
-          const objectUrl = URL.createObjectURL(file);
-          uploadedVideoUrlRef.current = objectUrl;
-          setUploadedVideoUrl(objectUrl);
-          setServerUploadSession({
-            sessionId,
-            status: 'processing',
-            repCount: 0,
-            validRepCount: 0,
-            score: 0,
-            repLogs: [],
-            issues: [],
-          });
-          pollServerUploadSession(sessionId);
-        }
-      } catch (err) {
-        console.warn('[AiCoachPage] Server upload offline (falling back to local MediaPipe):', err);
-      }
-    }
-
-    if (isServerUploaded) {
-      setIsUploadAnalyzing(false);
-      if (uploadInputRef.current) uploadInputRef.current.value = '';
-      return;
-    }
-
-    // 2. Offline fallback: run local MediaPipe AI directly in the viewport when server upload is unavailable
     try {
-      activeSessionSourceRef.current = 'upload_local';
       await start(file);
     } catch (err: any) {
-      console.error('[AiCoachPage] Local video analysis failed:', err);
+      console.error('[AiCoachPage] Video analysis failed:', err);
+      setIsVideoPlayback(false);
       setUploadResult({ error: err?.message || 'Không thể xử lý file video.' });
     } finally {
       setIsUploadAnalyzing(false);
       if (uploadInputRef.current) uploadInputRef.current.value = '';
     }
   };
-
-
-
-
-  const isServerProcessing = !isRunning && serverUploadSession?.status === 'processing';
-  const isUsingServerResult =
-    !isRunning && serverUploadSession?.status === 'completed';
-  const displayedRepCount = isUsingServerResult ? serverUploadSession.repCount : metrics.repCount;
-  const displayedValidRepCount = isUsingServerResult
-    ? serverUploadSession.validRepCount
-    : metrics.validRepCount;
-  const displayedScore = isUsingServerResult ? serverUploadSession.score : metrics.score;
-  const displayedRepLogs = isUsingServerResult ? serverUploadSession.repLogs : repLogs;
-  const displayedIssues = isUsingServerResult ? serverUploadSession.issues : metrics.issues;
 
   // ─── Render ───────────────────────────────────────────────────────────────
 
@@ -724,7 +524,9 @@ export default function AiCoachPage() {
                   />
                   <span className="text-white text-xs font-bold tracking-wide">
                     {isRunning
-                      ? 'Đang phân tích realtime'
+                      ? isVideoPlayback
+                        ? 'Đang phân tích video trực tiếp'
+                        : 'Đang phân tích realtime'
                       : isModelLoading
                       ? 'Đang tải mô hình AI...'
                       : 'MediaPipe BlazePose Sẵn sàng'}
@@ -763,44 +565,27 @@ export default function AiCoachPage() {
 
               {/* Video + Canvas Overlay */}
               <div className="relative flex-1 flex items-center justify-center bg-slate-950 min-h-[360px]">
-                {/* Hidden video element for webcam stream */}
+                {/* Hidden video element (canvas renders video frames + skeleton overlay) */}
                 <video
                   ref={videoRef}
-                  className="absolute inset-0 w-full h-full object-cover"
-                  style={{ transform: 'scaleX(-1)', display: isRunning ? 'block' : 'none' }}
+                  className="absolute inset-0 w-full h-full opacity-0 pointer-events-none"
+                  style={{ display: isRunning ? 'block' : 'none' }}
                   playsInline
                   muted
                 />
 
-                {/* Canvas for skeleton overlay */}
+                {/* Canvas for video/camera frame + skeleton overlay */}
                 <canvas
                   ref={canvasRef}
                   width={640}
                   height={480}
-                  className="absolute inset-0 w-full h-full object-cover"
+                  className={`absolute inset-0 w-full h-full ${
+                    isVideoPlayback ? 'object-contain bg-black' : 'object-cover'
+                  }`}
                   style={{ display: isRunning ? 'block' : 'none' }}
                 />
 
-                {/* Placeholder or uploaded video player when live camera is off */}
-                {!isRunning && uploadedVideoUrl && (
-                  <div className="relative w-full h-full flex items-center justify-center bg-black">
-                    <video
-                      ref={uploadedVideoRef}
-                      src={uploadedVideoUrl}
-                      controls
-                      playsInline
-                      className="w-full h-full max-h-[460px] object-contain"
-                    />
-                    {isServerProcessing && (
-                      <div className="absolute top-3 right-3 bg-slate-900/85 backdrop-blur-sm text-white text-xs font-semibold px-3 py-1.5 rounded-lg border border-slate-700 flex items-center gap-2 pointer-events-none">
-                        <span className="w-3.5 h-3.5 border-2 border-[#FF5722] border-t-transparent rounded-full animate-spin" />
-                        <span>Đang phân tích video...</span>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {!isRunning && !uploadedVideoUrl && (
+                {!isRunning && (
                   <div className="absolute inset-0 flex flex-col items-center justify-center text-white/80 p-8">
                     {/* Viewfinder corners */}
                     <div className="absolute top-6 left-6 w-8 h-8 border-t-2 border-l-2 border-orange-500/50" />
@@ -1117,11 +902,6 @@ export default function AiCoachPage() {
                   <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wide">
                     Thống kê phiên tập
                   </h3>
-                  {isServerProcessing && (
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
-                      Đang phân tích...
-                    </span>
-                  )}
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200 text-center">
@@ -1129,11 +909,9 @@ export default function AiCoachPage() {
                       {selectedExerciseMeta.isHold ? 'Thời gian giữ' : 'Chu kỳ'}
                     </span>
                     <div className="text-2xl font-black text-slate-900 mt-0.5 tabular-nums">
-                      {isServerProcessing
-                        ? '—'
-                        : selectedExerciseMeta.isHold && !isUsingServerResult
+                      {selectedExerciseMeta.isHold
                         ? `${Math.floor(metrics.holdSeconds)}s`
-                        : displayedRepCount}
+                        : metrics.repCount}
                     </div>
                   </div>
                   <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200 text-center">
@@ -1141,11 +919,9 @@ export default function AiCoachPage() {
                       {selectedExerciseMeta.isHold ? 'Giữ chuẩn' : 'Hợp Lệ'}
                     </span>
                     <div className="text-2xl font-black text-emerald-600 mt-0.5 tabular-nums">
-                      {isServerProcessing
-                        ? '—'
-                        : selectedExerciseMeta.isHold && !isUsingServerResult
+                      {selectedExerciseMeta.isHold
                         ? `${Math.floor(metrics.goodHoldSeconds)}s`
-                        : displayedValidRepCount}
+                        : metrics.validRepCount}
                     </div>
                   </div>
                   <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200 text-center">
@@ -1153,11 +929,9 @@ export default function AiCoachPage() {
                       Điểm Form
                     </span>
                     <div
-                      className={`text-2xl font-black mt-0.5 tabular-nums ${
-                        isServerProcessing ? 'text-slate-400' : scoreColour(displayedScore)
-                      }`}
+                      className={`text-2xl font-black mt-0.5 tabular-nums ${scoreColour(metrics.score)}`}
                     >
-                      {isServerProcessing ? '—' : `${displayedScore}%`}
+                      {metrics.score}%
                     </div>
                   </div>
                 </div>
@@ -1166,10 +940,8 @@ export default function AiCoachPage() {
                 <div className="mt-3">
                   <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
                     <div
-                      className={`h-full rounded-full transition-all duration-500 ${
-                        isServerProcessing ? 'bg-slate-200' : scoreBgColour(displayedScore)
-                      }`}
-                      style={{ width: isServerProcessing ? '0%' : `${displayedScore}%` }}
+                      className={`h-full rounded-full transition-all duration-500 ${scoreBgColour(metrics.score)}`}
+                      style={{ width: `${metrics.score}%` }}
                     />
                   </div>
                 </div>
@@ -1181,22 +953,17 @@ export default function AiCoachPage() {
                   Phân tích động học trực tiếp
                 </span>
 
-                {isServerProcessing ? (
-                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 flex items-center gap-2.5 text-xs text-amber-900">
-                    <RefreshCw className="w-4 h-4 text-amber-600 shrink-0 animate-spin" />
-                    <span className="font-medium">Đang phân tích video để đưa ra đánh giá chính xác...</span>
-                  </div>
-                ) : displayedIssues.length === 0 ? (
+                {metrics.issues.length === 0 ? (
                   <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center gap-2.5 text-xs text-emerald-900">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                     <span className="font-medium">
-                      {isRunning || isUsingServerResult
+                      {isRunning || repLogs.length > 0
                         ? 'Tư thế tốt! Tiếp tục duy trì.'
                         : 'Bắt đầu phiên tập để xem phân tích.'}
                     </span>
                   </div>
                 ) : (
-                  displayedIssues.map((issue, i) => (
+                  metrics.issues.map((issue, i) => (
                     <div
                       key={i}
                       className={`p-3 rounded-lg text-xs font-medium flex items-start gap-2.5 border ${
@@ -1217,45 +984,31 @@ export default function AiCoachPage() {
               </div>
 
               {/* Rep History Log */}
-              {displayedRepLogs.length > 0 && (
+              {repLogs.length > 0 && (
                 <div className="bg-white p-4 rounded-xl border border-slate-200">
                   <div className="flex items-center justify-between mb-3">
                     <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wide">
-                      Lịch sử reps ({displayedRepLogs.length})
+                      Lịch sử reps ({repLogs.length})
                     </h3>
                     <div className="flex items-center gap-2 text-[10px] font-semibold text-slate-500">
                       <span className="text-emerald-600">
-                        {displayedRepLogs.filter((r) => r.status === 'GOOD_REP').length} Good
+                        {repLogs.filter((r) => r.status === 'GOOD_REP').length} Good
                       </span>
                       <span>•</span>
                       <span className="text-amber-600">
-                        {displayedRepLogs.filter((r) => r.status === 'BAD_FORM').length} Bad Form
+                        {repLogs.filter((r) => r.status === 'BAD_FORM').length} Bad Form
                       </span>
                       <span>•</span>
                       <span className="text-rose-600">
-                        {displayedRepLogs.filter((r) => r.status === 'NO_REP').length} No Rep
+                        {repLogs.filter((r) => r.status === 'NO_REP').length} No Rep
                       </span>
                     </div>
                   </div>
                   <div className="space-y-2 max-h-56 overflow-y-auto">
-                    {displayedRepLogs.map((rep) => (
+                    {repLogs.map((rep) => (
                       <div
                         key={rep.repNumber}
-                        onClick={() => {
-                          if (
-                            uploadedVideoUrl &&
-                            uploadedVideoRef.current &&
-                            typeof rep.timestampSec === 'number'
-                          ) {
-                            uploadedVideoRef.current.currentTime = Math.max(0, rep.timestampSec);
-                            uploadedVideoRef.current.play().catch(() => {});
-                          }
-                        }}
-                        className={`p-2 rounded-lg bg-slate-50 border border-slate-100 space-y-1 text-xs ${
-                          uploadedVideoUrl && typeof rep.timestampSec === 'number'
-                            ? 'cursor-pointer hover:border-orange-300 transition-colors'
-                            : ''
-                        }`}
+                        className="p-2 rounded-lg bg-slate-50 border border-slate-100 space-y-1 text-xs"
                       >
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2">

@@ -29,27 +29,15 @@ import com.fittrack.app.util.WindowInsetsHelper
 import com.fittrack.app.util.loadUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.MultipartBody
-import okhttp3.RequestBody.Companion.asRequestBody
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.File
 import java.util.Locale
-import java.util.UUID
 import kotlin.math.roundToInt
 
 class AiPoseCoachActivity : BaseActivity() {
 
     private companion object {
         const val INITIAL_VISIBLE_EXERCISES = 3
-        const val MAX_POSE_VIDEO_BYTES = 100L * 1024L * 1024L
-        const val POLL_INTERVAL_MS = 2500L
-        const val MAX_POLL_ATTEMPTS = 48
     }
 
     private data class ExerciseOptionView(
@@ -66,14 +54,12 @@ class AiPoseCoachActivity : BaseActivity() {
     private val exerciseOptionViews = mutableListOf<ExerciseOptionView>()
     private val poseExerciseIds = mutableMapOf<String, String>()
     private val poseExerciseDetails = mutableMapOf<String, ExerciseDto>()
-    private var videoUploadJob: Job? = null
-    private var isUploadingVideo = false
 
     private val pickPoseVideoLauncher = registerForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            uploadAndAnalyzeVideo(uri)
+            launchVideoPoseAnalysis(uri)
         }
     }
 
@@ -97,11 +83,6 @@ class AiPoseCoachActivity : BaseActivity() {
     override fun onResume() {
         super.onResume()
         fetchPoseSessions()
-    }
-
-    override fun onDestroy() {
-        videoUploadJob?.cancel()
-        super.onDestroy()
     }
 
     private fun fetchSupportedPoseExercises() {
@@ -293,7 +274,6 @@ class AiPoseCoachActivity : BaseActivity() {
                 Toast.makeText(this, "Vui lòng đăng nhập để tải video kiểm tra.", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            if (isUploadingVideo) return@setOnClickListener
             pickPoseVideoLauncher.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
             )
@@ -501,212 +481,30 @@ class AiPoseCoachActivity : BaseActivity() {
         }
     }
 
-    private fun uploadAndAnalyzeVideo(uri: Uri) {
-        videoUploadJob?.cancel()
-        videoUploadJob = lifecycleScope.launch {
-            isUploadingVideo = true
-            binding.btnUploadPoseVideo.isEnabled = false
-            showVideoStatusCard(
-                loading = true,
-                title = "Đang chuẩn bị video...",
-                detail = "Đang kiểm tra định dạng và dung lượng tệp..."
-            )
+    private fun launchVideoPoseAnalysis(uri: Uri) {
+        val mimeType = contentResolver.getType(uri)
+        val displayName = queryDisplayName(uri)
+        val extFromName = displayName?.substringAfterLast('.', "")?.lowercase(Locale.US)?.takeIf { it.isNotBlank() }
+        val extFromMime = mimeType?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it)?.lowercase(Locale.US) }
+        val extCandidate = extFromName ?: extFromMime
 
-            try {
-                val exerciseId = poseExerciseIds[selectedExerciseType] ?: run {
-                    resolveSupportedPoseExercises()
-                    poseExerciseIds[selectedExerciseType]
-                }
-
-                if (exerciseId.isNullOrBlank()) {
-                    showVideoStatusCard(
-                        loading = false,
-                        title = "Không thể tải video",
-                        detail = "Không tìm thấy bài tập hỗ trợ Pose Check trên máy chủ."
-                    )
-                    return@launch
-                }
-
-                showVideoStatusCard(
-                    loading = true,
-                    title = "Đang tải video lên máy chủ...",
-                    detail = "Vui lòng giữ màn hình mở trong lúc gửi video."
-                )
-
-                val uploadResult = withContext(Dispatchers.IO) {
-                    performPoseVideoUpload(uri, exerciseId)
-                }
-
-                if (isFinishing || isDestroyed) return@launch
-
-                val sessionId = uploadResult.getOrElse { err ->
-                    showVideoStatusCard(
-                        loading = false,
-                        title = "Tải video thất bại",
-                        detail = err.message ?: "Không thể tải video lên máy chủ."
-                    )
-                    return@launch
-                }
-
-                isUploadingVideo = false
-                binding.btnUploadPoseVideo.isEnabled = true
-
-                showVideoStatusCard(
-                    loading = true,
-                    title = "Đang phân tích video...",
-                    detail = "Máy chủ đang chấm tư thế bằng MediaPipe. Kết quả sẽ tự động cập nhật tại đây."
-                )
-                fetchPoseSessions()
-
-                var settled = false
-                for (attempt in 0 until MAX_POLL_ATTEMPTS) {
-                    delay(POLL_INTERVAL_MS)
-                    if (isFinishing || isDestroyed) return@launch
-
-                    val detailRes = try {
-                        withContext(Dispatchers.IO) {
-                            ApiClient.getService(this@AiPoseCoachActivity).getPoseSessionDetail(sessionId)
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
-                    }
-
-                    val sessionDto = if (detailRes != null && detailRes.isSuccessful) {
-                        detailRes.body()?.data
-                    } else {
-                        null
-                    } ?: continue
-
-                    when (sessionDto.status?.lowercase(Locale.US)) {
-                        "completed" -> {
-                            val scoreInt = sessionDto.score?.roundToInt() ?: 0
-                            showVideoStatusCard(
-                                loading = false,
-                                title = "Hoàn tất • $scoreInt/100 điểm",
-                                detail = formatCompletedVideoSummary(sessionDto)
-                            )
-                            fetchPoseSessions()
-                            settled = true
-                            break
-                        }
-                        "failed" -> {
-                            showVideoStatusCard(
-                                loading = false,
-                                title = "Phân tích video thất bại",
-                                detail = sessionDto.errorMessage?.takeIf { it.isNotBlank() }
-                                    ?: "Vui lòng thử lại với video rõ toàn thân hơn."
-                            )
-                            fetchPoseSessions()
-                            settled = true
-                            break
-                        }
-                    }
-                }
-
-                if (!settled && !isFinishing && !isDestroyed) {
-                    showVideoStatusCard(
-                        loading = false,
-                        title = "Đang tiếp tục xử lý trên máy chủ",
-                        detail = "Video cần thêm thời gian xử lý. Mở lại màn hình sau ít phút để xem trong lịch sử."
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (!isFinishing && !isDestroyed) {
-                    showVideoStatusCard(
-                        loading = false,
-                        title = "Lỗi kết nối máy chủ",
-                        detail = e.message ?: "Không thể hoàn tất kiểm tra video. Vui lòng thử lại."
-                    )
-                }
-            } finally {
-                isUploadingVideo = false
-                if (!isFinishing && !isDestroyed) {
-                    binding.btnUploadPoseVideo.isEnabled = true
-                }
-            }
+        val unsupportedExts = setOf("webm", "mkv", "avi", "wmv", "flv", "3gp")
+        if (extCandidate in unsupportedExts ||
+            mimeType?.contains("webm", ignoreCase = true) == true ||
+            mimeType?.contains("matroska", ignoreCase = true) == true ||
+            mimeType?.contains("x-msvideo", ignoreCase = true) == true
+        ) {
+            Toast.makeText(this, "Chỉ hỗ trợ video định dạng MP4 hoặc MOV.", Toast.LENGTH_SHORT).show()
+            return
         }
-    }
 
-    private suspend fun performPoseVideoUpload(uri: Uri, exerciseId: String): Result<String> {
-        var tempFile: File? = null
-        return try {
-            val mimeType = contentResolver.getType(uri)
-            val displayName = queryDisplayName(uri)
-            val extFromName = displayName?.substringAfterLast('.', "")?.lowercase(Locale.US)?.takeIf { it.isNotBlank() }
-            val extFromMime = mimeType?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it)?.lowercase(Locale.US) }
-            val extCandidate = extFromName ?: extFromMime
-
-            val unsupportedExts = setOf("webm", "mkv", "avi", "wmv", "flv", "3gp")
-            if (extCandidate in unsupportedExts ||
-                mimeType?.contains("webm", ignoreCase = true) == true ||
-                mimeType?.contains("matroska", ignoreCase = true) == true ||
-                mimeType?.contains("x-msvideo", ignoreCase = true) == true
-            ) {
-                return Result.failure(IllegalStateException("Chỉ hỗ trợ video định dạng MP4 hoặc MOV."))
-            }
-
-            val isMov = extCandidate in setOf("mov", "qt") ||
-                mimeType?.contains("quicktime", ignoreCase = true) == true
-            val ext = if (isMov) "mov" else "mp4"
-            val uploadMime = if (isMov) "video/quicktime" else "video/mp4"
-
-            tempFile = File.createTempFile("pose_upload_", ".$ext", cacheDir)
-            val input = contentResolver.openInputStream(uri)
-                ?: return Result.failure(IllegalStateException("Không thể đọc tệp video đã chọn."))
-
-            var totalBytes = 0L
-            input.use { src ->
-                tempFile.outputStream().use { dst ->
-                    val buffer = ByteArray(8192)
-                    while (true) {
-                        val read = src.read(buffer)
-                        if (read < 0) break
-                        totalBytes += read
-                        if (totalBytes > MAX_POSE_VIDEO_BYTES) {
-                            return Result.failure(IllegalStateException("Video vượt quá giới hạn 100 MB."))
-                        }
-                        dst.write(buffer, 0, read)
-                    }
-                }
-            }
-
-            if (totalBytes == 0L) {
-                return Result.failure(IllegalStateException("Tệp video trống hoặc không hợp lệ."))
-            }
-
-            val exerciseIdBody = exerciseId.toRequestBody("text/plain".toMediaType())
-            val videoPart = MultipartBody.Part.createFormData(
-                "video",
-                "pose_${System.currentTimeMillis()}.$ext",
-                tempFile.asRequestBody(uploadMime.toMediaTypeOrNull())
-            )
-
-            val res = ApiClient.getService(this@AiPoseCoachActivity).uploadPoseVideo(
-                idempotencyKey = UUID.randomUUID().toString(),
-                exerciseId = exerciseIdBody,
-                video = videoPart
-            )
-            val sessionId = res.body()?.data?.sessionId
-            if (res.isSuccessful && !sessionId.isNullOrBlank()) {
-                Result.success(sessionId)
-            } else {
-                val msg = when (res.code()) {
-                    422 -> "Video không hợp lệ (chỉ hỗ trợ MP4/MOV tối đa 100 MB)."
-                    else -> "Tải video thất bại (mã ${res.code()})."
-                }
-                Result.failure(IllegalStateException(msg))
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        } finally {
-            tempFile?.delete()
+        binding.cardVideoUploadResult.visibility = View.GONE
+        val intent = Intent(this, AiPoseActiveSessionActivity::class.java).apply {
+            putExtra("EXERCISE_TYPE", selectedExerciseType)
+            poseExerciseIds[selectedExerciseType]?.let { putExtra("EXERCISE_ID", it) }
+            putExtra("VIDEO_URI", uri.toString())
         }
+        startActivity(intent)
     }
 
     private fun queryDisplayName(uri: Uri): String? {
@@ -722,62 +520,6 @@ class AiPoseCoachActivity : BaseActivity() {
         } catch (_: Exception) {
             null
         }
-    }
-
-    private fun showVideoStatusCard(loading: Boolean, title: String, detail: String) {
-        if (isFinishing || isDestroyed) return
-        binding.cardVideoUploadResult.visibility = View.VISIBLE
-        binding.pbVideoUpload.visibility = if (loading) View.VISIBLE else View.GONE
-        binding.tvVideoUploadTitle.text = title
-        binding.tvVideoUploadDetail.text = detail
-    }
-
-    private fun formatCompletedVideoSummary(session: PoseSessionDto): String {
-        val reps = session.repCount ?: 0
-        val root = session.feedbackJson?.takeIf { it.isJsonObject }?.asJsonObject
-        val summary = root?.get("session_summary")?.takeIf { it.isJsonObject }?.asJsonObject
-        val grade = summary?.get("overall_grade")?.takeIf { !it.isJsonNull }?.asString
-        val goodReps = summary?.get("good_reps")?.takeIf { !it.isJsonNull }?.asInt
-        val badReps = summary?.get("bad_form_reps")?.takeIf { !it.isJsonNull }?.asInt
-
-        val lines = mutableListOf<String>()
-        val headerStats = buildString {
-            append("Số rep: $reps")
-            if (goodReps != null && badReps != null) {
-                append(" ($goodReps chuẩn, $badReps cần chỉnh)")
-            }
-            if (!grade.isNullOrBlank()) {
-                append(" • Xếp loại: $grade")
-            }
-        }
-        lines.add(headerStats)
-
-        val notes = linkedSetOf<String>()
-        summary?.get("improvement_areas")?.takeIf { it.isJsonArray }?.asJsonArray?.forEach { el ->
-            el.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotBlank() }?.let { notes.add(it) }
-        }
-        if (notes.size < 3) {
-            summary?.get("common_issues")?.takeIf { it.isJsonArray }?.asJsonArray?.forEach { el ->
-                val msg = el.takeIf { it.isJsonObject }?.asJsonObject
-                    ?.get("message")?.takeIf { !it.isJsonNull }?.asString?.trim()
-                if (!msg.isNullOrBlank()) notes.add(msg)
-            }
-        }
-        if (notes.isEmpty()) {
-            summary?.get("strengths")?.takeIf { it.isJsonArray }?.asJsonArray?.forEach { el ->
-                el.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotBlank() }?.let { notes.add(it) }
-            }
-        }
-        if (notes.isEmpty()) {
-            summary?.get("visibility_note")?.takeIf { !it.isJsonNull }?.asString?.trim()?.takeIf { it.isNotBlank() }
-                ?.let { notes.add(it) }
-        }
-
-        notes.take(3).forEach { note ->
-            lines.add("• $note")
-        }
-
-        return lines.joinToString("\n")
     }
 
     private fun setupBottomNav() {
